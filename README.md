@@ -1,8 +1,13 @@
 # 붕어빵 타이쿤
 
-V4 통합본의 [기획서 대비 변경과 테스트 방법](docs/v4-coverage.md)을 참고하세요.
+## V4 통합본
 
-Roblox의 3인 개발 프로젝트. A의 자동 생산·판매, 가게·레시피 업그레이드, 프랜차이즈, 저장·정산 코드와 B·C가 구현에 사용할 공용 계약 v2를 담는다.
+[50인 Roblox Studio 파일](places/BungeoppangTycoon_V4_50Players.rbxlx)을 내려받아 Studio에서 열고 **F5**를 누르면 플레이할 수 있다. 로컬 테스트는 메모리 저장을 사용한다.
+
+- [50인 월드 배치와 서버 검증](docs/server-50.md)
+- [V4 기획서 대비 변경과 테스트](docs/v4-coverage.md)
+
+Roblox 3인 개발 프로젝트. 공용 계약 v2를 바탕으로 장사·경제, 성장·약탈, 월드·UI를 통합했다.
 
 ## Studio에서 장사 테스트
 
