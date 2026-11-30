@@ -7,6 +7,8 @@ local HttpService = game:GetService("HttpService")
 
 local Catalog = require(script.Parent.Catalog)
 local PlotManager = require(script.Parent.PlotManager)
+local Layout = require(script.Parent.Layout)
+local Audience = require(script.Parent.Audience)
 
 local Service = {}
 
@@ -221,11 +223,17 @@ local function buildWorldCatalog(ctx: any, profile: any)
 	}
 end
 
-local function broadcastPublicWorld(ctx: any)
-	if not plotManager or not ctx or not ctx.broadcast then
-		return
+local function broadcastPlot(ctx: any, plotId: string)
+	if ctx.broadcast then
+		ctx.broadcast("WorldDelta", plotManager:getPublicDelta(plotId))
 	end
-	ctx.broadcast("PublicWorld", plotManager:getPublicWorld())
+end
+
+local function refreshPlot(ctx: any, userId: number, profile: any)
+	if profile and plotManager:refreshUserSummary(userId, profile) then
+		local plot = plotManager:getPlotForUser(userId)
+		if plot then broadcastPlot(ctx, plot.plotId) end
+	end
 end
 
 function Service._configureForTest(options: { headless: boolean?, plotCount: number? }?)
@@ -237,6 +245,12 @@ function Service.register(ctx: any)
 		plotManager = PlotManager.new({ headless = false })
 	end
 
+	ctx.world.capacity = Layout.CAPACITY
+	ctx.world.sendSaleFx = function(players, plot, data)
+		Audience.nearby(players, plot.center, Layout.FX_RADIUS, function(player)
+			ctx.push(player, "SaleFx", data)
+		end)
+	end
 	ctx.world.getPlotById = function(plotId: string)
 		if typeof(plotId) ~= "string" then
 			return nil
@@ -362,10 +376,7 @@ function Service.register(ctx: any)
 			slotId = slotDef.id,
 		})
 
-		local latestProfile = ctx.data.read(player.UserId)
-		if latestProfile and plotManager:refreshUserSummary(player.UserId, latestProfile) then
-			broadcastPublicWorld(ctx)
-		end
+		refreshPlot(ctx, player.UserId, ctx.data.read(player.UserId))
 
 		return true, resOrErr, nil
 	end)
@@ -391,10 +402,7 @@ function Service.register(ctx: any)
 			return false, nil, resOrErr
 		end
 
-		local latestProfile = ctx.data.read(player.UserId)
-		if latestProfile and plotManager:refreshUserSummary(player.UserId, latestProfile) then
-			broadcastPublicWorld(ctx)
-		end
+		refreshPlot(ctx, player.UserId, ctx.data.read(player.UserId))
 		return true, resOrErr, nil
 	end)
 
@@ -511,15 +519,13 @@ function Service.register(ctx: any)
 			return false, nil, resOrErr
 		end
 
-		local latestProfile = ctx.data.read(player.UserId)
-		if latestProfile and plotManager:refreshUserSummary(player.UserId, latestProfile) then
-			broadcastPublicWorld(ctx)
-		end
+		refreshPlot(ctx, player.UserId, ctx.data.read(player.UserId))
 		return true, resOrErr, nil
 	end)
 end
 
 function Service.start(ctx: any)
+	plotManager:bindTravel(if ctx.growth then ctx.growth.isRaiding else nil)
 	ctx.subscribe("ProfileReady", function(data: any)
 		if typeof(data) ~= "table" or typeof(data.userId) ~= "number" then
 			return
@@ -530,7 +536,7 @@ function Service.start(ctx: any)
 		end
 		local plotInfo, changed = plotManager:assignPlot(data.userId, profile)
 		if plotInfo and changed then
-			broadcastPublicWorld(ctx)
+			broadcastPlot(ctx, plotInfo.plotId)
 		end
 	end)
 
@@ -542,17 +548,16 @@ function Service.start(ctx: any)
 		if not profile then
 			return
 		end
-		if plotManager:refreshUserSummary(data.userId, profile) then
-			broadcastPublicWorld(ctx)
-		end
+		refreshPlot(ctx, data.userId, profile)
 	end)
 
 	ctx.subscribe("ProfileClosing", function(data: any)
 		if typeof(data) ~= "table" or typeof(data.userId) ~= "number" then
 			return
 		end
-		if plotManager:releasePlot(data.userId) then
-			broadcastPublicWorld(ctx)
+		local plot = plotManager:getPlotForUser(data.userId)
+		if plot and plotManager:releasePlot(data.userId) then
+			broadcastPlot(ctx, plot.plotId)
 		end
 	end)
 end

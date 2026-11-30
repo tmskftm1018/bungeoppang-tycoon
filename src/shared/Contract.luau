@@ -21,6 +21,8 @@ export type PlotInfo = {
 	plotId: string,
 	ownerUserId: number,
 	assignmentId: string,
+	district: string?,
+	center: Vector3?,
 	recipeAnchor: Vector3,
 	materialAnchor: Vector3,
 	balloonSlotIds: {string},
@@ -29,6 +31,7 @@ export type PublicPlot = {
 	plotId: string,
 	ownerUserId: number,
 	assignmentId: string,
+	district: string?,
 	houseLevel: number,
 	balloons: {{slotId: string, balloonId: string, skinId: string?}},
 	workers: {{slotId: string, workerId: string, rarityId: string, skinId: string?}},
@@ -37,7 +40,8 @@ export type PublicPlot = {
 	franchiseCount: number?,
 	title: string?,
 }
-export type PublicWorld = { revision: number, plots: {PublicPlot} }
+export type PublicWorld = { revision: number, capacity: number?, plots: {PublicPlot} }
+export type WorldDelta = { revision: number, plotId: string, plot: PublicPlot? }
 export type SaleFx = {
 	saleId: string,
 	plotId: string,
@@ -127,6 +131,7 @@ export type Snapshot = {
 	revision: number,
 	serverNow: number,
 	self: {[string]: any},
+	catalogBaseRevision: number?,
 	catalog: {[string]: {[string]: {CatalogItem}}},
 }
 export type Handler = (player: Player, payload: {[string]: any}, requestId: string) -> (boolean, any?, ErrorCode?)
@@ -168,6 +173,7 @@ local Topics = table.freeze({
 	Result = "Result",
 	Snapshot = "Snapshot",
 	PublicWorld = "PublicWorld",
+	WorldDelta = "WorldDelta",
 	SaleFx = "SaleFx",
 	RaidProgress = "RaidProgress",
 	RaidAlert = "RaidAlert",

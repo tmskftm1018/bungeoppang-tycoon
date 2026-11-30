@@ -23,7 +23,7 @@ function Actions.register(ctx, options)
 	end
 
 	register("State.Get", function(player)
-		options.sendSnapshot(player)
+		options.sendSnapshot(player, true)
 		ctx.world.sendPublicWorld(player)
 		return true
 	end)

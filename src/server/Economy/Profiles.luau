@@ -75,6 +75,11 @@ function Profiles.new(profileModule, options)
 		return if canRead(session) then copy(session.profile) else nil
 	end
 
+	function service.hasProductionSelection(userId)
+		local session = loaded[userId]
+		return canRead(session) and (session.profile.internal.batch ~= nil or session.profile.recipes.selectedId ~= nil)
+	end
+
 	function service.isReady(userId)
 		return canRead(loaded[userId]) == true
 	end

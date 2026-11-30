@@ -16,6 +16,7 @@ local Operations = require(economy.Operations)
 local Commerce = require(economy.Commerce)
 local Transfers = require(economy.Transfers)
 local Rankings = require(economy.Rankings)
+local Maintenance = require(economy.Maintenance)
 local Stores = require(economy.Stores)
 local Router = require(economy.Router)
 local Actions = require(economy.Actions)
@@ -45,7 +46,11 @@ local remotes = container(ReplicatedStorage, contract.remotesFolder, "Folder")
 local actionRemote = container(remotes, contract.actionRemote, "RemoteEvent")
 local updateRemote = container(remotes, contract.updateRemote, "RemoteEvent")
 local active, loading, closing = {}, {}, {}
-local dirty, revisions, nextSale = {}, {}, {}
+local dirty, revisions, nextSale, sentCatalogs = {}, {}, {}, {}
+local committed = {}
+local admitted, loadingCount = 0, 0
+local saves = Maintenance.new(45, 36, 4)
+local rankWrites = Maintenance.new(90, 75, 2)
 local subscribers, providers = {}, {}
 local accepting, shuttingDown = false, false
 local random = Random.new()
@@ -81,7 +86,7 @@ local function changed(userId)
 		return
 	end
 	dirty[userId] = dirty[userId] or (os.clock() + 0.2)
-	publish("ProfileCommitted", { userId = userId, eventId = guid() })
+	committed[userId] = true
 end
 
 local harnessModule = RunService:IsStudio() and ServerStorage:FindFirstChild("TycoonAStudioHarness")
@@ -101,9 +106,19 @@ local transfers = Transfers.new({
 	end,
 })
 
+local function hasProfileBudget(reserve)
+	return not persistent or (
+		DataStoreService:GetRequestBudgetForRequestType(Enum.DataStoreRequestType.StandardRead) > reserve
+		and DataStoreService:GetRequestBudgetForRequestType(Enum.DataStoreRequestType.StandardWrite) > reserve
+	)
+end
+
 local names = {}
 local rankings = Rankings.new({
 	ordered = stores.leaderboards, clock = os.clock,
+	canWrite = function()
+		return DataStoreService:GetRequestBudgetForRequestType(Enum.DataStoreRequestType.OrderedWrite) > 12
+	end,
 	nameFor = function(userId)
 		if names[userId] then
 			return names[userId]
@@ -153,7 +168,8 @@ local ctx = {
 	subscribe = subscribe,
 	push = push,
 	broadcast = function(topic, data)
-		assert(topic == contract.Topics.PublicWorld or topic == contract.Topics.SaleFx, "Private topic cannot be broadcast")
+		assert(topic == contract.Topics.PublicWorld or topic == contract.Topics.WorldDelta or topic == contract.Topics.SaleFx,
+			"Private topic cannot be broadcast")
 		updateRemote:FireAllClients(topic, data)
 	end,
 }
@@ -175,7 +191,19 @@ local function publicQuests(quests)
 	return result
 end
 
-local function sendSnapshot(player)
+local function sameCatalogValue(a, b)
+	if a == b then return true end
+	if type(a) ~= "table" or type(b) ~= "table" then return false end
+	for key, value in pairs(a) do
+		if not sameCatalogValue(value, b[key]) then return false end
+	end
+	for key in pairs(b) do
+		if a[key] == nil then return false end
+	end
+	return true
+end
+
+local function sendSnapshot(player, fullCatalog)
 	local userId = player.UserId
 	local profile = profiles.read(userId)
 	if not profile then
@@ -188,11 +216,23 @@ local function sendSnapshot(player)
 	for section, provide in pairs(providers) do
 		catalog[section] = provide(profile)
 	end
-	revisions[userId] = (revisions[userId] or 0) + 1
+	local previous = sentCatalogs[userId]
+	local previousRevision = revisions[userId]
+	local catalogUpdate = catalog
+	if not fullCatalog and previous then
+		catalogUpdate = {}
+		for section, value in pairs(catalog) do
+			if not sameCatalogValue(previous[section], value) then catalogUpdate[section] = value end
+		end
+	end
+	sentCatalogs[userId] = catalog
+	revisions[userId] = (previousRevision or 0) + 1
 	profile.growth.questProgress = publicQuests(profile.growth.questProgress)
 	local growth = profile.growth
 	push(player, contract.Topics.Snapshot, {
-		contractVersion = contract.contractVersion, revision = revisions[userId], serverNow = now, catalog = catalog,
+		contractVersion = contract.contractVersion, revision = revisions[userId], serverNow = now,
+		catalog = catalogUpdate,
+		catalogBaseRevision = if catalogUpdate ~= catalog then previousRevision else nil,
 		self = {
 			wallet = profile.wallet, progression = profile.progression, recipes = profile.recipes, inventory = profile.inventory,
 			franchise = profile.franchise, commerce = { entitlements = profile.commerce.entitlements }, world = profile.world,
@@ -257,8 +297,8 @@ end
 
 growth.register(envB)
 world.register(envC)
-growth.start(envB)
 world.start(envC)
+growth.start(envB)
 
 if not persistent then
 	local function refreshTestRank(data)
@@ -327,31 +367,45 @@ MarketplaceService.ProcessReceipt = function(receipt)
 	return if ok then Enum.ProductPurchaseDecision.PurchaseGranted else Enum.ProductPurchaseDecision.NotProcessedYet
 end
 
+local closePlayer
+local capacity = ctx.world.capacity or 50
+
 local function openPlayer(player)
 	local userId = player.UserId
-	if loading[userId] or active[userId] or shuttingDown then
+	if loading[userId] or active[userId] or player.Parent ~= Players or shuttingDown then return end
+	if admitted >= capacity then
+		player:Kick("이 서버의 가게 " .. capacity .. "자리가 모두 찼습니다. 다른 서버에 접속해 주세요.")
 		return
 	end
+	admitted += 1
 	loading[userId] = true
 	local ok, reason
+	local deadline = os.clock() + 60
 	for attempt = 1, 4 do
-		if player.Parent ~= Players or shuttingDown then
-			break
+		while player.Parent == Players and not shuttingDown and os.clock() < deadline
+			and (loadingCount >= 4 or not hasProfileBudget(0)) do
+			task.wait(0.2)
 		end
+		if player.Parent ~= Players or shuttingDown or os.clock() >= deadline then break end
+		loadingCount += 1
 		ok, reason = profiles.load(userId)
-		if ok then
-			break
-		end
+		loadingCount -= 1
+		if ok then break end
 		task.wait(attempt)
 	end
 	loading[userId] = nil
 	if not ok then
+		admitted -= 1
+		if player.Parent == Players and not shuttingDown then
+			player:Kick("저장 데이터를 불러오지 못했습니다. 잠시 뒤 다시 접속해 주세요.")
+		end
 		if reason then
 			log("Profile preparation did not finish for " .. tostring(userId) .. ": " .. reason)
 		end
 		return
 	end
 	if player.Parent ~= Players or shuttingDown then
+		admitted -= 1
 		profiles.beginClose(userId)
 		profiles.save(userId, true)
 		return
@@ -359,11 +413,24 @@ local function openPlayer(player)
 	active[userId] = player
 	names[userId] = player.Name
 	emit("ProfileReady", { userId = userId, eventId = guid() })
-	dirty[userId] = os.clock()
+	if active[userId] ~= player then return end
+	local plot = ctx.world.getPlotForUser(userId)
+	if not plot then
+		closePlayer(player)
+		player:Kick("가게를 배정하지 못했습니다. 다른 서버에 접속해 주세요.")
+		return
+	end
+	local now = os.clock()
+	local slot = tonumber(plot.plotId:match("^plot_(%d+)$")) or 1
+	nextSale[userId] = now + ((slot - 1) % 10) * 0.4
+	saves.add(player, slot, capacity, now)
+	if persistent then rankWrites.add(player, slot, capacity, now) end
+	ctx.world.sendPublicWorld(player)
+	dirty[userId] = now
 	task.spawn(refreshPasses, player)
 end
 
-local function closePlayer(player)
+function closePlayer(player)
 	local userId = player.UserId
 	if active[userId] ~= player or closing[userId] then
 		return
@@ -371,9 +438,14 @@ local function closePlayer(player)
 	closing[userId] = true
 	profiles.beginClose(userId)
 	active[userId], dirty[userId], revisions[userId], nextSale[userId] = nil, nil, nil, nil
+	sentCatalogs[userId], committed[userId] = nil, nil
+	saves.remove(player)
+	rankWrites.remove(player)
+	rankings.remove(userId)
 	router.remove(userId)
 	actions.remove(userId)
 	emit("ProfileClosing", { userId = userId, eventId = guid() })
+	admitted -= 1
 	for attempt = 1, 6 do
 		local ok = profiles.save(userId, true)
 		if ok or not profiles.hasSession(userId) then
@@ -387,27 +459,32 @@ local function closePlayer(player)
 	closing[userId] = nil
 end
 
-local function operate(userId, player, elapsed, now)
-	local profile = profiles.read(userId)
+local function operate(userId, elapsed, now)
+	local saleDue = now >= (nextSale[userId] or 0)
+	local producing = profiles.hasProductionSelection(userId)
+	if not producing and not saleDue then return end
 	local plot = ctx.world.getPlotForUser(userId)
-	if not profile or not plot or plot.ownerUserId ~= userId then
-		return
-	end
-	local effects = ctx.growth.getEffects(profile, profile.recipes.selectedId)
-	local moved, step = profiles.mutate(userId, function(draft)
-		return Operations.advanceProduction(Catalog, draft, elapsed, os.time(), effects)
-	end, true)
-	if moved and step.step ~= "running" then
-		changed(userId)
-		if step.step == "completed" then
-			publish("ProductionCommitted", { eventId = guid(), userId = userId, recipeId = step.recipeId, quantity = step.quantity })
+	if not plot then return end
+	local profile = profiles.read(userId)
+	if not profile then return end
+
+	local moved
+	if producing then
+		local effects = ctx.growth.getEffects(profile, profile.recipes.selectedId)
+		local step
+		moved, step = profiles.mutate(userId, function(draft)
+			return Operations.advanceProduction(Catalog, draft, elapsed, os.time(), effects)
+		end, true)
+		if moved and step.step ~= "running" then
+			changed(userId)
+			if step.step == "completed" then
+				publish("ProductionCommitted", { eventId = guid(), userId = userId, recipeId = step.recipeId, quantity = step.quantity })
+			end
 		end
 	end
 
-	if now < (nextSale[userId] or 0) then
-		return
-	end
-	local updated = profiles.read(userId)
+	if not saleDue then return end
+	local updated = if moved then profiles.read(userId) else profile
 	if not updated then
 		return
 	end
@@ -417,7 +494,7 @@ local function operate(userId, player, elapsed, now)
 	if not recipeId then
 		return
 	end
-	effects = ctx.growth.getEffects(updated, recipeId)
+	local effects = ctx.growth.getEffects(updated, recipeId)
 	local rolls = { customer = random:NextNumber(), bonus = random:NextNumber(), rare = random:NextNumber() }
 	local sold, sale = profiles.mutate(userId, function(draft)
 		return Operations.sell(Catalog, draft, recipeId, effects, balloon, rolls)
@@ -428,10 +505,15 @@ local function operate(userId, player, elapsed, now)
 			eventId = saleId, userId = userId, recipeId = sale.recipeId, quantity = sale.quantity,
 			mainRevenue = sale.mainRevenue, franchiseRevenue = sale.franchiseRevenue,
 		})
-		ctx.broadcast(contract.Topics.SaleFx, {
+		local fx = {
 			saleId = saleId, plotId = plot.plotId, assignmentId = plot.assignmentId,
 			customerTierId = sale.customerTierId, quantity = sale.quantity,
-		})
+		}
+		if ctx.world.sendSaleFx then
+			ctx.world.sendSaleFx(active, plot, fx)
+		else
+			ctx.broadcast(contract.Topics.SaleFx, fx)
+		end
 	end
 end
 
@@ -450,9 +532,13 @@ task.spawn(function()
 		local elapsed = math.min(2, now - previous)
 		previous = now
 		for userId, player in pairs(active) do
-			local ok, message = pcall(operate, userId, player, elapsed, now)
+			local ok, message = pcall(operate, userId, elapsed, now)
 			if not ok then
 				log("Shop update failed: " .. tostring(message))
+			end
+			if committed[userId] and profiles.isReady(userId) then
+				committed[userId] = nil
+				emit("ProfileCommitted", { userId = userId, eventId = guid() })
 			end
 			if dirty[userId] and dirty[userId] <= now and profiles.isReady(userId) then
 				dirty[userId] = nil
@@ -465,18 +551,39 @@ task.spawn(function()
 	end
 end)
 
+local function startMaintenance(scheduler, now, operation)
+	local entry = scheduler.take(now)
+	if not entry then return end
+	task.spawn(function()
+		local player = entry.key
+		local ok, result = pcall(operation, player)
+		scheduler.finish(entry, ok and result == true, os.clock())
+		if not ok then log("Background maintenance failed: " .. tostring(result)) end
+	end)
+end
+
+local function saveProfile(player)
+	if active[player.UserId] ~= player then return true end
+	return profiles.save(player.UserId, false)
+end
+
+local function writeRankings(player)
+	local id = player.UserId
+	if active[id] ~= player then return true end
+	local profile = profiles.read(id)
+	if not profile then return false end
+	rankings.update(profile, ctx.growth.getWorkerScore(profile), player.Name)
+	return rankings.flush(id)
+end
+
 task.spawn(function()
 	while not shuttingDown do
-		task.wait(30)
-		for userId, player in pairs(active) do
-			local profile = profiles.read(userId)
-			if profile then
-				rankings.update(profile, ctx.growth.getWorkerScore(profile), player.Name)
-			end
-			task.spawn(function()
-				profiles.save(userId, false)
-				rankings.flush(userId)
-			end)
+		task.wait(0.5)
+		if shuttingDown then break end
+		local now = os.clock()
+		if hasProfileBudget(8) then startMaintenance(saves, now, saveProfile) end
+		if persistent and DataStoreService:GetRequestBudgetForRequestType(Enum.DataStoreRequestType.OrderedWrite) > 12 then
+			startMaintenance(rankWrites, now, writeRankings)
 		end
 	end
 end)

@@ -124,10 +124,10 @@ return function()
 	}
 	assert(actions["Cosmetic.Buy"](fakeP2, { cosmeticId = "worker_apron" }, "r8") == true)
 	assert(actions["Cosmetic.Apply"](fakeP2, { cosmeticId = "worker_apron", targetId = "cook" }, "r9") == true)
-	local publicPlot
-	for _, plot in broadcasts[#broadcasts].data.plots do
-		if plot.ownerUserId == 102 then publicPlot = plot end
-	end
+	local update = broadcasts[#broadcasts]
+	assert(update.topic == "WorldDelta", "변경이 있는 가게만 전송")
+	local publicPlot = update.data.plot
+	assert(publicPlot and publicPlot.ownerUserId == 102, "두 번째 플레이어 가게가 갱신됨")
 	assert(publicPlot and publicPlot.machineSkinId == "machine_copper", "기계 스킨이 공개 세계에 반영")
 	assert(publicPlot.workers[1].skinId == "worker_apron", "알바생 스킨이 공개 세계에 반영")
 	assert(#eventsLog > 0 and #broadcasts > 0, "이벤트/브로드캐스트 확인")

@@ -6,6 +6,7 @@ function Rankings.new(options)
 	local live = {}
 	local cached = {}
 	local written = {}
+	local refreshing = {}
 
 	local function update(profile, workerScore, displayName)
 		live[profile.userId] = {
@@ -18,18 +19,25 @@ function Rankings.new(options)
 	local function flush(userId)
 		local row = live[userId]
 		if not row or not options.ordered then
-			return
+			return true
 		end
 		local previous = written[userId] or {}
 		written[userId] = previous
 		for _, id in ipairs(boards) do
 			local value = row[id]
 			if previous[id] ~= value then
+				if options.canWrite and not options.canWrite() then return false end
 				local ok = options.ordered[id].set(tostring(userId), value)
-				if ok then
-					previous[id] = value
-				end
+				if not ok then return false end
+				previous[id] = value
 			end
+		end
+		return true
+	end
+
+	local function remove(userId)
+		if options.ordered then
+			live[userId], written[userId] = nil, nil
 		end
 	end
 
@@ -44,8 +52,19 @@ function Rankings.new(options)
 		end
 		local entries = {}
 		if options.ordered then
+			if refreshing[id] then
+				if existing then return true, existing.data end
+				for _ = 1, 12 do
+					task.wait(0.15)
+					if cached[id] then return true, cached[id].data end
+					if not refreshing[id] then break end
+				end
+				return false, "UNAVAILABLE"
+			end
+			refreshing[id] = true
 			local ok, items = options.ordered[id].top(25)
 			if not ok then
+				refreshing[id] = nil
 				if existing then
 					return true, existing.data
 				end
@@ -80,11 +99,12 @@ function Rankings.new(options)
 			row.rank = index
 		end
 		local data = { boardId = id, entries = entries }
-		cached[id] = { at = now, data = data }
+		cached[id] = { at = options.clock(), data = data }
+		refreshing[id] = nil
 		return true, data
 	end
 
-	return { update = update, flush = flush, get = get }
+	return { update = update, flush = flush, get = get, remove = remove }
 end
 
 return Rankings

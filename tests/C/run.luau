@@ -12,6 +12,7 @@ local services = {
 		end,
 	},
 	Players = {},
+	PhysicsService = {},
 	Workspace = {},
 }
 local fakeGame = {
@@ -19,7 +20,7 @@ local fakeGame = {
 	ServerScriptService = { TycoonServer = { World = { Service = "Service" } } },
 }
 local loader = Loader.new("src/server/World", {
-	game = fakeGame, Vector3 = roblox.Vector3, CFrame = roblox.CFrame,
+	game = fakeGame, Vector3 = roblox.Vector3, CFrame = roblox.CFrame, Color3 = roblox.Color3,
 })
 local path = "tests/C/WorldServiceSpec.luau"
 local spec = luau.load(fs.readFile(path), {
@@ -27,3 +28,4 @@ local spec = luau.load(fs.readFile(path), {
 	environment = { game = fakeGame, require = loader.require },
 })
 spec()()
+require("./ServerCapacitySpec")(loader, fakeGame)

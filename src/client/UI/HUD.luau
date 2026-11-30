@@ -3,6 +3,7 @@
 -- C 소유: 장사 HUD, 하단 메뉴, 온보딩 가이드, RaidProgress 바, RaidAlert 경보, 토스트/버전 불일치 배너
 
 local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
 
 local Theme = require(script.Parent.Theme)
 local Labels = require(script.Parent.Labels)
@@ -78,13 +79,24 @@ function HUD:_build()
 	self._alertBanner = Instance.new("TextLabel")
 	self._alertBanner.Visible = false
 	self._alertBanner.Size = UDim2.new(1, -20, 0, 38)
-	self._alertBanner.Position = UDim2.new(0, 10, 0, 128)
+	self._alertBanner.Position = UDim2.new(0, 10, 0, 154)
 	self._alertBanner.BackgroundColor3 = Theme.Colors.Danger
 	self._alertBanner.TextColor3 = Theme.Colors.TextMain
 	self._alertBanner.Font = Enum.Font.GothamBold
 	self._alertBanner.TextSize = 15
 	self._alertBanner.Parent = self._rootGui
 	Theme.corner(self._alertBanner, 8)
+
+	self._districtLabel = Theme.label(self._rootGui, "", 12, Theme.Colors.TextMain, true)
+	self._districtLabel.Name = "DistrictStatus"
+	self._districtLabel.AutomaticSize = Enum.AutomaticSize.None
+	self._districtLabel.BackgroundColor3 = Theme.Colors.BgDark
+	self._districtLabel.BackgroundTransparency = 0.15
+	self._districtLabel.Position = UDim2.fromOffset(10, 127)
+	self._districtLabel.Size = UDim2.fromOffset(206, 20)
+	self._districtLabel.TextXAlignment = Enum.TextXAlignment.Center
+	self._districtLabel.Visible = false
+	Theme.corner(self._districtLabel, 5)
 
 	local raidBox = Instance.new("Frame")
 	raidBox.Visible = false
@@ -133,7 +145,7 @@ function HUD:_build()
 	toastContainer.BackgroundTransparency = 1
 	toastContainer.Size = UDim2.new(0.94, 0, 0, 160)
 	toastContainer.AnchorPoint = Vector2.new(1, 0)
-	toastContainer.Position = UDim2.new(1, -10, 0, 128)
+	toastContainer.Position = UDim2.new(1, -10, 0, 154)
 	toastContainer.Parent = self._rootGui
 	toastContainer.ZIndex = 30
 	local toastSize = Instance.new("UISizeConstraint")
@@ -193,6 +205,14 @@ function HUD:_bind()
 	self._store:subscribe("onboarding", function(step: number)
 		self._onboardingBanner.Text = ONBOARDING_TEXT[step] or ""
 		self._onboardingBanner.Visible = (step <= 5)
+	end)
+	self._store:subscribe("publicWorld", function(world: any)
+		local plot = self._store:getPlotByOwner(Players.LocalPlayer.UserId)
+		local plotIndex = if plot then tonumber(plot.plotId:match("^plot_(%d+)$")) else nil
+		self._districtLabel.Visible = plot ~= nil and plot.district ~= nil and plotIndex ~= nil and world.capacity ~= nil
+		if self._districtLabel.Visible then
+			self._districtLabel.Text = string.format("내 가게 %s-%02d  ·  상점 %d/%d", plot.district, (plotIndex - 1) % 10 + 1, #world.plots, world.capacity)
+		end
 	end)
 	self._store:subscribe("raidProgress", function()
 		self:_refreshRaidBar()

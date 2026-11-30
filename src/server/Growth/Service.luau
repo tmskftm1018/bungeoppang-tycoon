@@ -57,6 +57,9 @@ function Service.register(ctx)
 		return Policy.ensure(G, player) == "allowed"
 	end
 	-- A의 퇴장 정리에서 동기 호출 가능(멱등). ProfileClosing 구독과 같은 처리.
+	ctx.growth.isRaiding = function(userId)
+		return G.raids.byAttacker[userId] ~= nil
+	end
 	ctx.growth.onProfileClosing = function(userId)
 		Service._onClosing(userId)
 	end

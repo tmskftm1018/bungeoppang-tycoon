@@ -116,6 +116,12 @@ function ClientStore:applySnapshot(snapshot: any): boolean
 	if snapshot.revision <= self.snapshotRevision then
 		return false
 	end
+	if snapshot.catalogBaseRevision ~= nil then
+		if not self.snapshot or snapshot.catalogBaseRevision ~= self.snapshotRevision then return false end
+		local merged = table.clone(self.snapshot.catalog)
+		for section, value in pairs(snapshot.catalog or {}) do merged[section] = value end
+		snapshot.catalog = merged
+	end
 	self.snapshot = snapshot
 	self.snapshotRevision = snapshot.revision
 	if typeof(snapshot.serverNow) == "number" then
@@ -138,6 +144,22 @@ function ClientStore:applyPublicWorld(publicWorld: any): boolean
 	self.publicWorldRevision = publicWorld.revision
 	self:_emit("publicWorld", publicWorld)
 	return true
+end
+
+function ClientStore:applyWorldDelta(delta: any): boolean
+	if typeof(delta) ~= "table" or typeof(delta.revision) ~= "number" or typeof(delta.plotId) ~= "string" then return false end
+	if delta.revision <= self.publicWorldRevision then return true end
+	if self.publicWorldRevision < 0 or delta.revision ~= self.publicWorldRevision + 1 then return false end
+
+	local plots = table.clone(self.publicWorld.plots)
+	for index, plot in ipairs(plots) do
+		if plot.plotId == delta.plotId then
+			table.remove(plots, index)
+			break
+		end
+	end
+	if delta.plot then table.insert(plots, delta.plot) end
+	return self:applyPublicWorld({ revision = delta.revision, capacity = self.publicWorld.capacity, plots = plots })
 end
 
 function ClientStore:applyRaidProgress(data: RaidProgress): boolean

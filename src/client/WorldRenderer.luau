@@ -12,7 +12,9 @@ local WorldRenderer = {}
 WorldRenderer.__index = WorldRenderer
 
 local MAX_CONCURRENT_SALE_NPCS = 16
-local MAX_SALE_FX_DISTANCE = 150
+local MAX_SALE_FX_DISTANCE = 112
+local DETAIL_ENTER_RADIUS = 132
+local DETAIL_EXIT_RADIUS = 158
 
 local CUSTOMER_TIERS: { [string]: { label: string, color: Color3, particle: boolean } } = {
 	normal = { label = "손님", color = Color3.fromRGB(220, 220, 220), particle = false },
@@ -81,7 +83,6 @@ function WorldRenderer.new(store: any, net: any)
 	self._activeSaleNpcs = 0
 	self._seenSaleIds = {} :: { [string]: boolean }
 	self._saleIds = {} :: {string}
-	self._promptsBound = false
 	self._renderConn = nil :: RBXScriptConnection?
 	return self
 end
@@ -103,9 +104,13 @@ function WorldRenderer:start()
 		end
 	end)
 
-	local lastAnimation = 0
+	local lastAnimation, lastWorldRefresh = 0, 0
 	self._renderConn = RunService.Heartbeat:Connect(function()
 		local t = os.clock()
+		if t - lastWorldRefresh >= 0.4 then
+			lastWorldRefresh = t
+			self:renderPublicWorld(self._store.publicWorld)
+		end
 		if t - lastAnimation < 0.05 then return end
 		lastAnimation = t
 		local camera = Workspace.CurrentCamera
@@ -136,21 +141,17 @@ function WorldRenderer:start()
 end
 
 function WorldRenderer:_bindPlazaPrompts()
-	if self._promptsBound then
-		return
-	end
 	local worldRoot = Workspace:FindFirstChild("TycoonWorld")
 	if not worldRoot then
 		return
 	end
-	self._promptsBound = true
 
 	local plaza = worldRoot:FindFirstChild("Plaza")
 	if plaza then
 		for _, kiosk in ipairs(plaza:GetChildren()) do
 			local menuId = kiosk:GetAttribute("MenuId")
 			local displayLabel = (kiosk:GetAttribute("DisplayLabel") :: string?) or (menuId :: string?)
-			if typeof(menuId) == "string" and kiosk:IsA("BasePart") then
+			if typeof(menuId) == "string" and kiosk:IsA("BasePart") and not kiosk:FindFirstChild("TycoonPrompt") then
 				self:_ensurePrompt(kiosk, "열기", displayLabel or menuId, function()
 					self._store:setActiveMenu(menuId)
 				end)
@@ -333,12 +334,28 @@ function WorldRenderer:renderPublicWorld(publicWorld: any)
 		occupiedByPlotId[plotSummary.plotId] = plotSummary
 	end
 
-	local localUserId = if Players.LocalPlayer then Players.LocalPlayer.UserId else -1
+	local localPlayer = Players.LocalPlayer
+	local localUserId = if localPlayer then localPlayer.UserId else -1
+	local character = if localPlayer then localPlayer.Character else nil
+	local rootPart = if character then character:FindFirstChild("HumanoidRootPart") else nil
+	local position = if rootPart and rootPart:IsA("BasePart") then rootPart.Position else nil
 
+	for plotId, model in pairs(self._plotsById) do
+		if model.Parent ~= plotsFolder then
+			local visuals = self._visualFoldersByPlotId[plotId]
+			if visuals then visuals:Destroy() end
+			self._visualFoldersByPlotId[plotId], self._plotKeys[plotId], self._plotsById[plotId] = nil, nil, nil
+		end
+	end
 	for _, plotModel in ipairs(plotsFolder:GetChildren()) do
 		local plotId = (plotModel:GetAttribute("PlotId") :: string?) or plotModel.Name
 		self._plotsById[plotId] = plotModel
+		local origin = originFor(plotModel)
+		if not origin then continue end
 		local summary = occupiedByPlotId[plotId]
+		local distance = if position then (position - origin.Position).Magnitude else math.huge
+		local detailRadius = if self._visualFoldersByPlotId[plotId] then DETAIL_EXIT_RADIUS else DETAIL_ENTER_RADIUS
+		if distance > detailRadius then summary = nil end
 		local key = renderKey(summary)
 		if self._plotKeys[plotId] == key then continue end
 		self._plotKeys[plotId] = key
@@ -363,12 +380,6 @@ function WorldRenderer:renderPublicWorld(publicWorld: any)
 		visualFolder.Name = "ClientVisuals"
 		visualFolder.Parent = plotModel
 		self._visualFoldersByPlotId[plotId] = visualFolder
-
-		local origin = originFor(plotModel)
-		if not origin then
-			self._plotKeys[plotId] = nil
-			continue
-		end
 
 		local stageIdx = math.clamp(summary.houseLevel or 1, 1, 8)
 		local isOwner = (summary.ownerUserId == localUserId)

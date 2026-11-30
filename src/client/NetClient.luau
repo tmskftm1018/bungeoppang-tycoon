@@ -19,7 +19,7 @@ export type ResultPayload = {
 }
 
 local CONTRACT_VERSION = 2
-local MAX_STATE_GET_RETRIES = 6
+local MAX_STATE_GET_RETRIES = 19
 
 local ERROR_LABELS: { [string]: string } = {
 	BAD_REQUEST = "요청 형식이 올바르지 않습니다.",
@@ -229,9 +229,16 @@ function NetClient:_handleUpdate(topic: string, data: any)
 			pending.callback(result)
 		end
 	elseif topic == "Snapshot" then
-		self._store:applySnapshot(data)
+		if not self._store:applySnapshot(data) and typeof(data) == "table"
+			and data.catalogBaseRevision ~= nil and data.revision > self._store.snapshotRevision then
+			self:request("State.Get", { contractVersion = CONTRACT_VERSION })
+		end
 	elseif topic == "PublicWorld" then
 		self._store:applyPublicWorld(data)
+	elseif topic == "WorldDelta" then
+		if self._store.publicWorldRevision >= 0 and not self._store:applyWorldDelta(data) then
+			self:request("State.Get", { contractVersion = CONTRACT_VERSION })
+		end
 	elseif topic == "SaleFx" then
 		for _, handler in ipairs(self._saleFxHandlers) do
 			handler(data)
