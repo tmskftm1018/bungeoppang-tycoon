@@ -378,8 +378,11 @@ local function publishSucceeded(G, userId: number, eventId: string, kind: string
 end
 
 local function resolveRecipe(G, raid)
-	local expiresAt = G.env.unixNow() + G.cfg.raid.recipe.temporarySeconds
 	local recipeId = raid.targetId
+	local recipeCfg = G.cfg.raid.recipe
+	local def = G.ctx.economy.getRecipe(recipeId)
+	local seconds = (def and recipeCfg.temporarySecondsByTier[def.tierId]) or recipeCfg.temporarySecondsDefault
+	local expiresAt = G.env.unixNow() + seconds
 	local ok, result = G.ctx.data.mutate(raid.attackerUserId, function(draft)
 		draft.recipes = draft.recipes or {}
 		draft.recipes.permanentById = draft.recipes.permanentById or {}
@@ -658,14 +661,14 @@ function Raids.raidUpgrade(G, player, payload)
 	return true, result, nil
 end
 
--- Raid.Equip {slotId, itemId}. itemId = "" 이면 해제.
+-- Raid.Equip {slotId, itemId}. itemId = Config.raidUnequipItemId("none")이면 해제.
 function Raids.equip(G, player, payload)
 	local slotId, itemId = payload.slotId, payload.itemId
-	if type(slotId) ~= "string" or not G.cfg.raidSlots[slotId] or type(itemId) ~= "string" or #itemId > 64 then
+	if type(slotId) ~= "string" or not G.cfg.raidSlots[slotId] or not Util.isId(itemId) then
 		return false, nil, "BAD_REQUEST"
 	end
 	local def = nil
-	if itemId ~= "" then
+	if itemId ~= G.cfg.raidUnequipItemId then
 		def = G.cfg.raidUpgrades[itemId]
 		if def == nil or def.slot ~= slotId then
 			return false, nil, "BAD_REQUEST"
@@ -691,6 +694,9 @@ function Raids.activateSkill(G, player, _payload)
 	local unixNow = G.env.unixNow()
 	local ok, result = G.ctx.data.mutate(player.UserId, function(draft)
 		local growth = Util.ensureGrowth(draft)
+		if (growth.raidUpgrades.focus_collect or 0) <= 0 then
+			return false, "FORBIDDEN" -- 돈으로 먼저 해금
+		end
 		local c = growth.raidCooldowns
 		if c.skillReadyAt > unixNow then
 			return false, "COOLDOWN"

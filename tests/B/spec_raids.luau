@@ -78,6 +78,15 @@ test("recipe raid again refreshes expiry; permanent owner → ALREADY_OWNED", fu
 	H.eq(d.reasonCode, "ALREADY_OWNED")
 end)
 
+test("recipe steal duration follows the V4 tier table", function()
+	local t, a = arena()
+	H.profile(t, 2).recipes.permanentById.golden = { level = 1 }
+	H.ok(H.call(t, a, "Raid.Start", { plotId = "plot_2", kind = "recipe", targetId = "golden" }))
+	t.env.advance(10)
+	t.env.tick()
+	H.eq(lastPush(t, 1, "RaidProgress").reward.expiresAt, t.env.unix + 300, "mythic = 5 min")
+end)
+
 test("start validation: own plot, empty plot, offline, loading, distance, protection", function()
 	local t, a = arena()
 	local function reason(payload, code)
@@ -91,6 +100,7 @@ test("start validation: own plot, empty plot, offline, loading, distance, protec
 	t.env.positions[1] = Fakes.vec(15, 0, 0)
 	H.eq(reason({ plotId = "plot_2", kind = "recipe", targetId = "custard" }, "FORBIDDEN"), "TOO_FAR")
 	t.env.positions[1] = Fakes.vec(0, 0, 0)
+	t.G.cfg.raid.protectedBelowLevel = 3
 	H.profile(t, 2).progression.level = 2
 	H.eq(reason({ plotId = "plot_2", kind = "recipe", targetId = "custard" }, "FORBIDDEN"), "PROTECTED")
 	H.profile(t, 2).progression.level = 5
@@ -383,12 +393,13 @@ test("six time reductions individually, combined, capped, frozen at start, recip
 	only({ workersByUid = { c = { workerId = "collector_common", rarityId = "common", level = 1 } }, equippedBySlot = { worker_1 = "c" } }, "collector", 0.03)
 	only({ raidMasteryById = { flour = 3 } }, "mastery", 0.03)
 	only({ raidMasteryById = { custard = 50 } }, "mastery", 0) -- 다른 재료 숙련은 무관
-	only({ raidCooldowns = { skillActiveUntil = now + 10 } }, "skill", 0.15)
-	only({ raidCooldowns = { skillActiveUntil = now } }, "skill", 0) -- 만료
+	only({ raidUpgrades = { focus_collect = 1 }, raidCooldowns = { skillActiveUntil = now + 10 } }, "skill", 0.12)
+	only({ raidUpgrades = { focus_collect = 1 }, raidCooldowns = { skillActiveUntil = now } }, "skill", 0) -- 만료
+	only({ raidCooldowns = { skillActiveUntil = now + 10 } }, "skill", 0) -- 미해금
 	only({ raidUpgrades = { gloves_basic = 1 }, raidEquippedBySlot = { gloves = "gloves_basic" } }, "gloves", 0.05)
 
 	local all = {
-		raidUpgrades = { dexterity = 5, tool_basic = 1, gloves_basic = 1 },
+		raidUpgrades = { dexterity = 5, tool_basic = 1, gloves_basic = 1, focus_collect = 1 },
 		raidEquippedBySlot = { tool = "tool_basic", gloves = "gloves_basic" },
 		workersByUid = { c = { workerId = "collector_common", rarityId = "common", level = 1 } },
 		equippedBySlot = { worker_1 = "c" },
@@ -398,15 +409,15 @@ test("six time reductions individually, combined, capped, frozen at start, recip
 	H.ok(H.call(t, a, "Raid.ActivateSkill", {}))
 	H.err(H.call(t, a, "Raid.ActivateSkill", {}), "COOLDOWN")
 	local data = H.ok(H.call(t, a, "Raid.Start", { plotId = "plot_2", kind = "material", targetId = "flour" }))
-	H.near(data.finishAt, 1000 + 8 * (1 - 0.42), "all six combined")
+	H.near(data.finishAt, 1000 + 8 * (1 - 0.39), "all six combined")
 	-- 진행 중 장비 해제해도 판정 고정
-	H.ok(H.call(t, a, "Raid.Equip", { slotId = "gloves", itemId = "" }))
-	H.near(t.G.raids.byId[data.raidId].finishAt, 1000 + 8 * 0.58, "frozen")
+	H.ok(H.call(t, a, "Raid.Equip", { slotId = "gloves", itemId = "none" }))
+	H.near(t.G.raids.byId[data.raidId].finishAt, 1000 + 8 * 0.61, "frozen")
 	H.near(t.G.raids.byId[data.raidId].successChance, 0.85, "reduction never touches success")
 	H.eq(t.G.raids.byId[data.raidId].quantity, 10, "reduction never touches quantity")
 
 	local maxed = attackerWith({
-		raidUpgrades = { dexterity = 10, tool_pro = 5, gloves_pro = 5 },
+		raidUpgrades = { dexterity = 10, tool_pro = 5, gloves_pro = 5, focus_collect = 5 },
 		raidEquippedBySlot = { tool = "tool_pro", gloves = "gloves_pro" },
 		workersByUid = { c = { workerId = "collector_legendary", rarityId = "legendary", level = 1 } },
 		equippedBySlot = { worker_1 = "c" },
@@ -439,12 +450,26 @@ test("security / raid upgrades / equip handlers", function()
 	H.err(H.call(t, a, "Raid.Upgrade", { upgradeId = "nope" }), "BAD_REQUEST")
 	H.err(H.call(t, a, "Raid.Equip", { slotId = "tool", itemId = "tool_basic" }), "FORBIDDEN", "not owned")
 	H.err(H.call(t, a, "Raid.Equip", { slotId = "gloves", itemId = "tool_basic" }), "BAD_REQUEST", "wrong slot")
-	H.err(H.call(t, a, "Raid.Equip", { slotId = "hat", itemId = "" }), "BAD_REQUEST", "unknown slot")
+	H.err(H.call(t, a, "Raid.Equip", { slotId = "hat", itemId = "none" }), "BAD_REQUEST", "unknown slot")
+	H.err(H.call(t, a, "Raid.Equip", { slotId = "tool", itemId = "" }), "BAD_REQUEST", "empty id rejected like the router")
 	H.ok(H.call(t, a, "Raid.Upgrade", { upgradeId = "tool_basic" }))
 	H.ok(H.call(t, a, "Raid.Equip", { slotId = "tool", itemId = "tool_basic" }))
 	H.eq(H.profile(t, 1).growth.raidEquippedBySlot.tool, "tool_basic")
-	H.ok(H.call(t, a, "Raid.Equip", { slotId = "tool", itemId = "" }))
+	H.ok(H.call(t, a, "Raid.Equip", { slotId = "tool", itemId = "none" }))
 	H.eq(H.profile(t, 1).growth.raidEquippedBySlot.tool, nil)
+	-- 집중 수집 스킬: 돈으로 해금해야 발동
+	H.err(H.call(t, a, "Raid.ActivateSkill", {}), "FORBIDDEN", "skill locked")
+	H.ok(H.call(t, a, "Raid.Upgrade", { upgradeId = "focus_collect" }))
+	local skill = H.ok(H.call(t, a, "Raid.ActivateSkill", {}))
+	H.eq(skill.activeUntil, t.env.unix + 60)
+	local catalog = t.ctx.catalog(1)
+	local tool
+	for _, up in catalog.raidUpgrades do
+		if up.id == "tool_basic" then
+			tool = up
+		end
+	end
+	H.eq(tool.slotId, "tool", "C UI reads slotId")
 	H.profile(t, 1).wallet.money = 0
 	H.err(H.call(t, a, "Raid.Upgrade", { upgradeId = "dexterity" }), "NOT_ENOUGH")
 	H.eq(H.profile(t, 1).growth.raidUpgrades.dexterity, 1, "unchanged on failure")

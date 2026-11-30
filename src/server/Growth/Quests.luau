@@ -1,5 +1,8 @@
--- 일일/성장 퀘스트. 진행은 growth.questProgress에 저장한다.
--- questProgress = { periodKey, dailyMetrics, totalMetrics, claimedDaily, claimedGrowth, seenEventIds, seenOrder }
+-- 일일/성장 퀘스트. growth.questProgress에 저장한다.
+-- 공개 항목(A의 Snapshot이 그대로 노출, C의 UI가 읽음):
+--   questProgress[questId] = { progress, target, completed, claimed, cycleId, resetAt?, lastClaimAt? }
+-- 내부 항목("_" 접두사, A의 Snapshot 필터가 제외):
+--   _period, _daily{metric→n}, _total{metric→n}, _seen{eventKey→true}, _seenOrder{eventKey}
 local Util = require(script.Parent.Util)
 
 local Quests = {}
@@ -12,48 +15,79 @@ function Quests.nextResetAt(G, unixNow: number): number
 	return (Quests.periodKey(G, unixNow) + 1) * 86400 + G.cfg.questResetUtcHour * 3600
 end
 
+local function refresh(G, qp, key: number, unixNow: number)
+	for _, quest in G.cfg.quests do
+		local daily = quest.kind == "daily"
+		local metrics = daily and qp._daily or qp._total
+		local value = metrics[quest.metric] or 0
+		local cycle = daily and key or 0
+		local entry = qp[quest.id]
+		if type(entry) ~= "table" then
+			entry = {}
+			qp[quest.id] = entry
+		end
+		if entry.cycleId ~= cycle then
+			entry.cycleId = cycle
+			entry.claimed = false
+		end
+		entry.claimed = entry.claimed == true
+		entry.target = quest.target
+		entry.progress = math.min(value, quest.target)
+		entry.completed = value >= quest.target
+		entry.resetAt = daily and Quests.nextResetAt(G, unixNow) or nil
+	end
+end
+
 local function ensureProgress(G, draft)
 	local growth = Util.ensureGrowth(draft)
 	local qp = growth.questProgress
-	qp.periodKey = qp.periodKey or 0
-	qp.dailyMetrics = qp.dailyMetrics or {}
-	qp.totalMetrics = qp.totalMetrics or {}
-	qp.claimedDaily = qp.claimedDaily or {}
-	qp.claimedGrowth = qp.claimedGrowth or {}
-	qp.seenEventIds = qp.seenEventIds or {}
-	qp.seenOrder = qp.seenOrder or {}
-	local key = Quests.periodKey(G, G.env.unixNow())
-	if qp.periodKey ~= key then
-		qp.periodKey = key
-		qp.dailyMetrics = {}
-		qp.claimedDaily = {}
+	if type(qp._daily) ~= "table" then
+		qp._daily = {}
 	end
+	if type(qp._total) ~= "table" then
+		qp._total = {}
+	end
+	if type(qp._seen) ~= "table" then
+		qp._seen = {}
+	end
+	if type(qp._seenOrder) ~= "table" then
+		qp._seenOrder = {}
+	end
+	local unixNow = G.env.unixNow()
+	local key = Quests.periodKey(G, unixNow)
+	if qp._period ~= key then
+		qp._period = key
+		qp._daily = {}
+	end
+	refresh(G, qp, key, unixNow)
 	return qp
 end
 
-local function addMetric(qp, metric: string, amount: number)
-	qp.dailyMetrics[metric] = (qp.dailyMetrics[metric] or 0) + amount
-	qp.totalMetrics[metric] = (qp.totalMetrics[metric] or 0) + amount
+local function addMetric(G, qp, metric: string, amount: number)
+	qp._daily[metric] = (qp._daily[metric] or 0) + amount
+	qp._total[metric] = (qp._total[metric] or 0) + amount
+	local unixNow = G.env.unixNow()
+	refresh(G, qp, Quests.periodKey(G, unixNow), unixNow)
 end
 
--- B 자신의 변경(보안/알바/약탈 강화 등) 안에서 직접 진행을 올린다(이벤트 없이 같은 커밋).
+-- B 자신의 변경(보안/알바/약탈 강화 등) 안에서 직접 진행을 올린다(같은 커밋).
 function Quests.bump(G, draft, metric: string, amount: number)
-	addMetric(ensureProgress(G, draft), metric, amount)
+	addMetric(G, ensureProgress(G, draft), metric, amount)
 end
 
--- 공용 이벤트 1건 적용. 이미 처리한 eventId면 (false, "DUPLICATE").
-function Quests.applyEvent(G, draft, eventId: string, metric: string, amount: number): (boolean, string?)
+-- 공용 이벤트 1건 적용. 이미 처리한 이벤트면 (false, "DUPLICATE").
+function Quests.applyEvent(G, draft, eventKey: string, metric: string, amount: number): (boolean, string?)
 	local qp = ensureProgress(G, draft)
-	if qp.seenEventIds[eventId] then
+	if qp._seen[eventKey] then
 		return false, "DUPLICATE"
 	end
-	qp.seenEventIds[eventId] = true
-	table.insert(qp.seenOrder, eventId)
-	while #qp.seenOrder > G.cfg.questSeenEventCap do
-		local old = table.remove(qp.seenOrder, 1)
-		qp.seenEventIds[old] = nil
+	qp._seen[eventKey] = true
+	table.insert(qp._seenOrder, eventKey)
+	while #qp._seenOrder > G.cfg.questSeenEventCap do
+		local old = table.remove(qp._seenOrder, 1)
+		qp._seen[old] = nil
 	end
-	addMetric(qp, metric, amount)
+	addMetric(G, qp, metric, amount)
 	return true, nil
 end
 
@@ -82,23 +116,30 @@ function Quests.onEvent(G, eventName: string, data)
 	end)
 end
 
-local function progressOf(qp, quest)
-	local metrics = quest.kind == "daily" and qp.dailyMetrics or qp.totalMetrics
-	local claimed = quest.kind == "daily" and qp.claimedDaily or qp.claimedGrowth
-	return math.min((metrics and metrics[quest.metric]) or 0, quest.target), (claimed and claimed[quest.id]) == true
+-- 접속 시 일일 초기화를 공개 항목에 반영
+function Quests.refreshUser(G, userId: number)
+	if G.ctx.data.read(userId) == nil then
+		return
+	end
+	G.ctx.data.mutate(userId, function(draft)
+		ensureProgress(G, draft)
+		return true, nil
+	end)
 end
 
--- 화면용 목록(읽기 전용; 기간이 바뀌었으면 일일 진행을 0으로 보여준다)
+-- 카탈로그용 목록(읽기 전용; 기간이 바뀌었으면 일일 진행 0)
 function Quests.view(G, profile)
 	local qp = Util.growthView(profile).questProgress
-	local key = Quests.periodKey(G, G.env.unixNow())
-	local view = qp
-	if qp.periodKey ~= key then
-		view = { dailyMetrics = {}, claimedDaily = {}, totalMetrics = qp.totalMetrics, claimedGrowth = qp.claimedGrowth }
-	end
+	local unixNow = G.env.unixNow()
+	local key = Quests.periodKey(G, unixNow)
+	local daily = (qp._period == key and type(qp._daily) == "table") and qp._daily or {}
+	local total = type(qp._total) == "table" and qp._total or {}
 	local list = {}
 	for _, quest in G.cfg.quests do
-		local progress, claimed = progressOf(view, quest)
+		local isDaily = quest.kind == "daily"
+		local value = (isDaily and daily or total)[quest.metric] or 0
+		local entry = qp[quest.id]
+		local claimed = type(entry) == "table" and entry.claimed == true and entry.cycleId == (isDaily and key or 0)
 		table.insert(list, {
 			id = quest.id,
 			labelKey = quest.labelKey,
@@ -106,8 +147,10 @@ function Quests.view(G, profile)
 			kind = quest.kind,
 			metric = quest.metric,
 			target = quest.target,
-			progress = progress,
+			progress = math.min(value, quest.target),
+			completed = value >= quest.target,
 			claimed = claimed,
+			resetAt = isDaily and Quests.nextResetAt(G, unixNow) or nil,
 			reward = table.clone(quest.reward),
 		})
 	end
@@ -125,20 +168,18 @@ function Quests.claim(G, player, payload)
 	if reward.kind == "worker" then
 		workerUid = G.env.newId() -- mutate 밖에서 준비
 	end
+	local unixNow = G.env.unixNow()
 	local ok, result = G.ctx.data.mutate(userId, function(draft)
 		local qp = ensureProgress(G, draft)
-		local progress, claimed = progressOf(qp, quest)
-		if claimed then
+		local entry = qp[quest.id]
+		if entry.claimed then
 			return false, "CONFLICT"
 		end
-		if progress < quest.target then
+		if not entry.completed then
 			return false, "NOT_ENOUGH"
 		end
-		if quest.kind == "daily" then
-			qp.claimedDaily[quest.id] = true
-		else
-			qp.claimedGrowth[quest.id] = true
-		end
+		entry.claimed = true
+		entry.lastClaimAt = unixNow
 		local granted = { kind = reward.kind }
 		if reward.kind == "worker" then
 			local def = G.cfg.workers[reward.workerId]

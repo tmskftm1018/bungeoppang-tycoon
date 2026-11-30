@@ -115,22 +115,23 @@ Config.fuse = {
 ---------------------------------------------------------------------------
 -- 보안 (6단계, 레벨 1이 기본 잠금)
 ---------------------------------------------------------------------------
+-- V4 기획안 3-2: 기본 잠금장치 → 강화 잠금장치 → CCTV → 경보 시스템 → 자동 보안 게이트 → 첨단 보안 시스템
+-- 최대 강화 후에도 약탈은 가능(minSuccess)
 Config.securityLevels = {
 	{ id = "lock_basic", price = 0, addSeconds = 0, successPenalty = 0.00, quantityReduction = 0.00, alertChance = 0.25 },
-	{ id = "lock_double", price = 2000, addSeconds = 2, successPenalty = 0.05, quantityReduction = 0.10, alertChance = 0.40 },
-	{ id = "alarm", price = 6000, addSeconds = 3, successPenalty = 0.08, quantityReduction = 0.15, alertChance = 1.00 },
-	{ id = "cctv", price = 15000, addSeconds = 5, successPenalty = 0.12, quantityReduction = 0.20, alertChance = 1.00 },
-	{ id = "guard_post", price = 40000, addSeconds = 7, successPenalty = 0.16, quantityReduction = 0.25, alertChance = 1.00 },
+	{ id = "lock_reinforced", price = 2000, addSeconds = 2, successPenalty = 0.05, quantityReduction = 0.10, alertChance = 0.40 },
+	{ id = "cctv", price = 6000, addSeconds = 3, successPenalty = 0.08, quantityReduction = 0.15, alertChance = 0.70 },
+	{ id = "alarm", price = 15000, addSeconds = 5, successPenalty = 0.12, quantityReduction = 0.20, alertChance = 1.00 },
+	{ id = "auto_gate", price = 40000, addSeconds = 7, successPenalty = 0.16, quantityReduction = 0.25, alertChance = 1.00 },
 	{ id = "advanced", price = 100000, addSeconds = 10, successPenalty = 0.20, quantityReduction = 0.30, alertChance = 1.00 },
 }
-
 ---------------------------------------------------------------------------
 -- 약탈
 ---------------------------------------------------------------------------
 Config.raid = {
 	maxStartDistance = 14, -- 시작 시 anchor와의 최대 거리(스터드)
 	leashDistance = 20, -- 진행 중 이탈 판정 거리
-	protectedBelowLevel = 3, -- 이 레벨 미만 가게는 약탈 대상 아님(초보 보호)
+	protectedBelowLevel = 1, -- 이 레벨 미만 가게는 약탈 불가(초보 보호). 통합 테스트 중 1=꺼짐, 출시 전 조정
 	attackerCooldown = 30, -- 약탈 종료 후 공격자 대기(초, Unix 저장)
 	victimCooldown = 45, -- 같은 피해자 재피격 대기(초, 세션 메모리)
 	victimHitCap = 5, -- 창 안에서 한 가게가 맞을 수 있는 최대 성공 횟수
@@ -143,7 +144,13 @@ Config.raid = {
 	tickInterval = 0.25,
 	pendingRetrySeconds = 2,
 	pendingMaxInlineRetries = 3,
-	recipe = { baseSeconds = 10, baseSuccess = 0.75, temporarySeconds = 30 * 60 },
+	recipe = {
+		baseSeconds = 10,
+		baseSuccess = 0.75,
+		-- V4 기획안 7: 등급별 훔친 레시피 사용 시간(A의 recipe.tierId)
+		temporarySecondsByTier = { normal = 1800, rare = 1200, epic = 900, legendary = 600, mythic = 300, hidden = 180 },
+		temporarySecondsDefault = 1800,
+	},
 	material = { baseSeconds = 8, baseSuccess = 0.85, baseQuantity = 10 },
 }
 
@@ -204,15 +211,28 @@ Config.raidUpgrades = {
 		priceBase = 7000,
 		priceGrowth = 1.6,
 	},
+	-- V4 기획안 9-05: 집중 수집 스킬은 돈으로 해금·강화(레벨 1 = 해금)
+	focus_collect = {
+		id = "focus_collect",
+		kind = "skill",
+		labelKey = "raid.skill.focus_collect",
+		maxLevel = 5,
+		base = 0.10,
+		perLevel = 0.02,
+		priceBase = 2500,
+		priceGrowth = 1.7,
+	},
 }
-Config.raidUpgradeOrder = { "dexterity", "tool_basic", "tool_pro", "gloves_basic", "gloves_pro" }
+Config.raidUpgradeOrder = { "dexterity", "tool_basic", "tool_pro", "gloves_basic", "gloves_pro", "focus_collect" }
 Config.raidSlots = { tool = true, gloves = true }
+-- Raid.Equip itemId 해제 값(라우터의 id 규칙상 빈 문자열 불가)
+Config.raidUnequipItemId = "none"
 
 -- 재료별 숙련도: 성공 횟수 임계값을 넘을 때마다 perLevel 단축
 Config.mastery = { thresholds = { 3, 10, 25, 50, 100 }, perLevel = 0.03 }
 
--- 집중 수집 스킬
-Config.skill = { id = "focus_collect", labelKey = "raid.skill.focus_collect", duration = 60, cooldown = 300, reduction = 0.15 }
+-- 집중 수집 스킬 지속/재사용(단축률은 raidUpgrades.focus_collect 레벨)
+Config.skill = { id = "focus_collect", labelKey = "raid.skill.focus_collect", duration = 60, cooldown = 300 }
 
 ---------------------------------------------------------------------------
 -- 운

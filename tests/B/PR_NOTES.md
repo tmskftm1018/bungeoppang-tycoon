@@ -1,5 +1,16 @@
 # B PR — 알바생·약탈·보안·운·퀘스트 (src/server/Growth)
 
+## integration/v4 반영 사항 (A 계약·C UI·V4 기획안 대조 후)
+
+- 퀘스트 저장 형태를 A의 Snapshot 공개 필드와 C UI에 맞춤: `questProgress[questId] = {progress, target, completed, claimed, cycleId, resetAt?, lastClaimAt?}`, 내부 값은 `_period/_daily/_total/_seen/_seenOrder`(A가 `_` 키를 숨김).
+- `Raid.Equip` 해제는 `itemId = "none"`(A 라우터가 빈 문자열을 거절).
+- `catalog.growth.raidUpgrades[].slotId` 추가(C UI가 읽음). 집중 수집 스킬은 `focus_collect` 업그레이드로 돈 해금·강화(기획안 9-05), 미해금 시 `Raid.ActivateSkill` → FORBIDDEN.
+- 훔친 레시피 사용 시간을 등급별로(기획안 7): normal 30분, rare 20, epic 15, legendary 10, mythic 5, hidden 3.
+- 보안 6단계 이름을 기획안 3-2 순서로: lock_basic, lock_reinforced, cctv, alarm, auto_gate, advanced.
+- 초보 보호 `protectedBelowLevel = 1`(통합 테스트용으로 꺼 둠, 출시 전 조정).
+- 이체 ID `raidxfer:<GUID>` = 45자(A 제한 48자 이내).
+
+
 ## 상태 (제안 / 실행 / 통합 구분)
 
 | 구분 | 내용 |

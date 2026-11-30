@@ -84,6 +84,7 @@ function Catalog.build(G, profile)
 			available = level < def.maxLevel,
 			kind = def.kind,
 			slot = def.slot,
+			slotId = def.slot,
 			level = level,
 			maxLevel = def.maxLevel,
 			reduction = RaidMath.upgradeValue(def, level),
@@ -94,20 +95,15 @@ function Catalog.build(G, profile)
 		else
 			entry.reasonCode = "MAX_LEVEL"
 		end
+		if def.kind == "skill" then
+			entry.duration = cfg.skill.duration
+			entry.cooldown = cfg.skill.cooldown
+			entry.activeUntil = growth.raidCooldowns.skillActiveUntil
+			entry.readyAt = growth.raidCooldowns.skillReadyAt
+		end
 		table.insert(raidUpgrades, entry)
 	end
 	local unixNow = G.env.unixNow()
-	table.insert(raidUpgrades, {
-		id = cfg.skill.id,
-		labelKey = cfg.skill.labelKey,
-		available = growth.raidCooldowns.skillReadyAt <= unixNow,
-		kind = "skill",
-		reduction = cfg.skill.reduction,
-		duration = cfg.skill.duration,
-		cooldown = cfg.skill.cooldown,
-		activeUntil = growth.raidCooldowns.skillActiveUntil,
-		readyAt = growth.raidCooldowns.skillReadyAt,
-	})
 	local masteryById = {}
 	for materialId, successes in growth.raidMasteryById do
 		masteryById[materialId] = { successes = successes, level = RaidMath.masteryLevel(G, successes) }

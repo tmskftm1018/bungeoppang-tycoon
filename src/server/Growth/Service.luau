@@ -106,6 +106,7 @@ function Service.start(ctx)
 			end)
 		end
 		Raids.recover(G, userId)
+		Quests.refreshUser(G, userId)
 	end)
 	ctx.subscribe("ProfileClosing", function(data)
 		if data and type(data.userId) == "number" then

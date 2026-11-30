@@ -54,7 +54,7 @@ function RaidMath.reductions(G, attackerProfile, materialId: string, unixNow: nu
 		tool = equippedItem("tool"),
 		collector = Effects.collectorReduction(G, attackerProfile),
 		mastery = RaidMath.masteryLevel(G, growth.raidMasteryById[materialId] or 0) * cfg.mastery.perLevel,
-		skill = skillActive and cfg.skill.reduction or 0,
+		skill = skillActive and RaidMath.upgradeValue(cfg.raidUpgrades.focus_collect, growth.raidUpgrades.focus_collect or 0) or 0,
 		gloves = equippedItem("gloves"),
 	}
 end

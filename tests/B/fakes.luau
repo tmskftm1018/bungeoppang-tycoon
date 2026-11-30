@@ -124,8 +124,9 @@ function Fakes.newCtx(env)
 	ctx.requestCounter = 0
 
 	ctx.recipes = {
-		red_bean = { id = "red_bean", tierId = "basic", labelKey = "recipe.red_bean", ingredientsById = { flour = 1, red_bean_paste = 1 } },
-		custard = { id = "custard", tierId = "basic", labelKey = "recipe.custard", ingredientsById = { flour = 1, custard = 1 } },
+		red_bean = { id = "red_bean", tierId = "normal", labelKey = "recipe.red_bean", ingredientsById = { flour = 1, red_bean_paste = 1 } },
+		custard = { id = "custard", tierId = "normal", labelKey = "recipe.custard", ingredientsById = { flour = 1, custard = 1 } },
+		golden = { id = "golden", tierId = "mythic", labelKey = "recipe.golden", ingredientsById = { flour = 2 } },
 	}
 	ctx.materials = {
 		flour = { id = "flour", labelKey = "material.flour", minRaidRemaining = 5 },

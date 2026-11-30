@@ -90,12 +90,19 @@ test("quest progress from shared events; duplicate eventId ignored; claim once",
 		end
 	end
 	H.eq(quest.progress, 100, "capped at target; duplicate not counted")
-	H.eq(H.profile(t, 1).growth.questProgress.dailyMetrics.sold, 120)
+	H.eq(H.profile(t, 1).growth.questProgress._daily.sold, 120)
+	local entry = H.profile(t, 1).growth.questProgress.daily_sell_100
+	H.eq(entry.completed, true, "public entry for Snapshot/C UI")
+	H.eq(entry.claimed, false)
+	H.eq(entry.progress, 100)
+	H.eq(entry.target, 100)
 	H.err(H.call(t, p, "Quest.Claim", { questId = "daily_produce_50" }), "NOT_ENOUGH")
 	local r = H.ok(H.call(t, p, "Quest.Claim", { questId = "daily_sell_100" }))
 	H.eq(r.reward.kind, "money")
 	H.eq(r.reward.amount, 500)
 	H.eq(H.profile(t, 1).wallet.money, 100500)
+	H.eq(H.profile(t, 1).growth.questProgress.daily_sell_100.claimed, true)
+	H.eq(H.profile(t, 1).growth.questProgress.daily_sell_100.lastClaimAt, t.env.unix)
 	H.err(H.call(t, p, "Quest.Claim", { questId = "daily_sell_100" }), "CONFLICT", "second claim")
 	H.eq(H.profile(t, 1).wallet.money, 100500, "paid once")
 	H.err(H.call(t, p, "Quest.Claim", { questId = "nope" }), "BAD_REQUEST")
@@ -112,7 +119,7 @@ test("daily quests reset at the configured boundary; growth quests do not", func
 	t.ctx.publish("RaidSucceeded", { eventId = "r2", userId = 1, kind = "recipe", targetId = "custard", quantity = 1 })
 	t.ctx.flush()
 	H.ok(H.call(t, p, "Quest.Claim", { questId = "daily_raid_1" }), "claimable again on new day")
-	H.eq(H.profile(t, 1).growth.questProgress.totalMetrics.raided, 2, "lifetime keeps counting")
+	H.eq(H.profile(t, 1).growth.questProgress._total.raided, 2, "lifetime keeps counting")
 end)
 
 test("worker reward quest uses awardWorker; protection ticket and diamonds rewards", function()
@@ -141,7 +148,7 @@ test("worker reward quest uses awardWorker; protection ticket and diamonds rewar
 	end
 	t2.ctx.flush()
 	H.err(H.call(t2, p2, "Quest.Claim", { questId = "growth_raid_10" }), "NO_SPACE")
-	H.eq(H.profile(t2, 1).growth.questProgress.claimedGrowth.growth_raid_10, nil, "not marked claimed")
+	H.eq(H.profile(t2, 1).growth.questProgress.growth_raid_10.claimed, false, "not marked claimed")
 end)
 
 test("B's own upgrades count toward upgrade quests in the same commit", function()
@@ -149,7 +156,7 @@ test("B's own upgrades count toward upgrade quests in the same commit", function
 	local p = t.ctx.addPlayer(1)
 	H.ok(H.call(t, p, "Security.Upgrade", {}))
 	H.ok(H.call(t, p, "Raid.Upgrade", { upgradeId = "dexterity" }))
-	H.eq(H.profile(t, 1).growth.questProgress.totalMetrics.upgraded, 2)
+	H.eq(H.profile(t, 1).growth.questProgress._total.upgraded, 2)
 	H.ok(H.call(t, p, "Quest.Claim", { questId = "daily_upgrade_1" }))
 end)
 
