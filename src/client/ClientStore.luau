@@ -230,11 +230,14 @@ function ClientStore:_updateOnboardingProgress()
 			end
 		end
 	end
-	if step <= 3 and s.stats and (s.stats.totalSold or 0) > 0 then
+	if step <= 3 and s.stats and ((s.stats.totalSold or 0) > 0 or (s.stats.totalSales or 0) > 0) then
 		step = 4
 	end
 	if step <= 4 and s.progression and (s.progression.houseLevel or 1) > 1 then
 		step = 5
+	end
+	if step == 5 and s.stats and (s.stats.raids or 0) > 0 then
+		step = 6
 	end
 	if step ~= self.onboardingStep then
 		self.onboardingStep = step

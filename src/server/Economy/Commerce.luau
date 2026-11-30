@@ -2,13 +2,14 @@ local Commerce = {}
 
 local MAX_AMOUNT = 9000000000000
 
-function Commerce.new(catalog, deployment, enabled)
+function Commerce.new(catalog, deployment, enabled, paidProtectionEnabled)
 	local items, products, passPerks = {}, {}, {}
 
 	local function addConfigured(definitions, ids, kind)
 		for _, item in ipairs(definitions) do
 			local robloxId = ids[item.id]
 			local available = enabled and type(robloxId) == "number" and robloxId > 0 and robloxId % 1 == 0
+				and (not item.needsProtectionApproval or paidProtectionEnabled == true)
 			table.insert(items, {
 				id = item.id, kind = kind, robloxId = if available then robloxId else nil,
 				labelKey = "product." .. item.id, available = available,
@@ -49,17 +50,32 @@ function Commerce.new(catalog, deployment, enabled)
 				return false, "NO_SPACE"
 			end
 			draft.wallet.diamonds += item.diamonds
+			draft.commerce.paidLinkedDiamonds = (draft.commerce.paidLinkedDiamonds or 0) + item.diamonds
 		end
 		if item.cosmeticId then
 			draft.world.cosmetics.ownedById[item.cosmeticId] = true
+		end
+		if item.protectionTickets then
+			local franchise = draft.franchise
+			if franchise.protectionTickets > MAX_AMOUNT - item.protectionTickets then
+				return false, "NO_SPACE"
+			end
+			franchise.protectionTickets += item.protectionTickets
+			franchise.paidProtectionTickets = (franchise.paidProtectionTickets or 0) + item.protectionTickets
 		end
 		draft.internal.receipts[purchaseId] = productId
 		return true
 	end
 
 	return {
-		catalog = function()
-			return { products = items }
+		catalog = function(canUsePaidProtection)
+			local visible = table.clone(items)
+			for i, item in ipairs(items) do
+				if item.id == "protection_ticket_pack" and not canUsePaidProtection then
+					visible[i] = { id = item.id, kind = item.kind, labelKey = item.labelKey, available = false }
+				end
+			end
+			return { products = visible }
 		end,
 		passPerks = passPerks,
 		applyReceipt = applyReceipt,

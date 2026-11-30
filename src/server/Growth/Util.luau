@@ -46,6 +46,8 @@ function Util.growthView(profile)
 		raidEquippedBySlot = g.raidEquippedBySlot or {},
 		questProgress = g.questProgress or {},
 		raidMasteryById = g.raidMasteryById or {},
+		raidMasteryUpgradeById = g.raidMasteryUpgradeById or {},
+		extraWorkerSlots = g.extraWorkerSlots or 0,
 		raidCooldowns = {
 			attackUntil = cooldowns.attackUntil or 0,
 			skillActiveUntil = cooldowns.skillActiveUntil or 0,
@@ -68,6 +70,8 @@ function Util.ensureGrowth(draft)
 	g.raidEquippedBySlot = g.raidEquippedBySlot or {}
 	g.questProgress = g.questProgress or {}
 	g.raidMasteryById = g.raidMasteryById or {}
+	g.raidMasteryUpgradeById = g.raidMasteryUpgradeById or {}
+	g.extraWorkerSlots = g.extraWorkerSlots or 0
 	g.raidCooldowns = g.raidCooldowns or {}
 	local c = g.raidCooldowns
 	c.attackUntil = c.attackUntil or 0
@@ -147,6 +151,8 @@ function Util.grant(G, draft, kind: string, amount: number, source: string): (bo
 		draft.franchise = draft.franchise or {}
 		draft.franchise.protectionTickets = (draft.franchise.protectionTickets or 0) + amount
 		return true, nil
+	elseif kind == "xp" and economy.grantExperience then
+		return economy.grantExperience(draft, amount)
 	end
 	return false, "BAD_REQUEST"
 end

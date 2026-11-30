@@ -106,7 +106,13 @@ function Catalog.build(G, profile)
 	local unixNow = G.env.unixNow()
 	local masteryById = {}
 	for materialId, successes in growth.raidMasteryById do
-		masteryById[materialId] = { successes = successes, level = RaidMath.masteryLevel(G, successes) }
+		local unlocked = RaidMath.masteryLevel(G, successes)
+		local paidLevel = growth.raidMasteryUpgradeById[materialId] or 0
+		masteryById[materialId] = {
+			successes = successes, level = unlocked, paidLevel = paidLevel,
+			price = if paidLevel < unlocked then cfg.mastery.upgradeBase * (paidLevel + 1) else nil,
+			reduction = unlocked * cfg.mastery.perLevel + paidLevel * cfg.mastery.upgradePerLevel,
+		}
 	end
 
 	local effects = Effects.get(G, profile, nil)
@@ -118,6 +124,11 @@ function Catalog.build(G, profile)
 		securityLevels = securityLevels,
 		raidUpgrades = raidUpgrades,
 		quests = Quests.view(G, profile),
+		workerTraining = {
+			minimumLevel = cfg.ability.minimumWorkerLevel, maximumAbilityLevel = cfg.ability.maxLevel,
+			slotPrice = G.ctx.economy.getWorkerSlotPrice and G.ctx.economy.getWorkerSlotPrice(profile),
+			fuseCosts = cfg.fuse.costByRarity, bagCapacity = Util.limits(G, profile).workerBagCapacity,
+		},
 		-- 보조 표시값(B 정의, PR 노트 참조)
 		raidStatus = {
 			attackReadyAt = growth.raidCooldowns.attackUntil,

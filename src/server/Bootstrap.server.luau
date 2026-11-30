@@ -88,7 +88,8 @@ local harnessModule = RunService:IsStudio() and ServerStorage:FindFirstChild("Ty
 local persistent = deployment.persistentPlaceIds[game.PlaceId] == true and not harnessModule
 local stores = if persistent then Stores.roblox(DataStoreService, deployment.storePrefix, task.wait, log) else Stores.memory(Profile.copy)
 local profiles = Profiles.new(Profile, { now = os.time, guid = guid, store = stores.profiles, onChanged = changed })
-local commerce = Commerce.new(Catalog, deployment, persistent and deployment.paidProductPlaceIds[game.PlaceId] == true)
+local paidProtectionEnabled = persistent and deployment.paidProtectionPlaceIds[game.PlaceId] == true
+local commerce = Commerce.new(Catalog, deployment, persistent and deployment.paidProductPlaceIds[game.PlaceId] == true, paidProtectionEnabled)
 local transfers = Transfers.new({
 	enabled = not persistent or deployment.materialTransferPlaceIds[game.PlaceId] == true,
 	profiles = profiles, journal = stores.journal, queue = stores.queue, now = os.time, log = log,
@@ -121,6 +122,11 @@ local ctx = {
 		getMaterial = function(id) return Catalog.materials[id] end,
 		getLimits = Catalog.limits,
 		spendMoney = Operations.spendMoney,
+		spendDiamonds = Operations.spendDiamonds,
+		grantExperience = Operations.addXp,
+		getWorkerSlotPrice = function(profile)
+			return Catalog.extraWorkerSlotCosts[(profile.growth.extraWorkerSlots or 0) + 1]
+		end,
 	},
 	data = {
 		read = function(id)
@@ -190,10 +196,13 @@ local function sendSnapshot(player)
 		self = {
 			wallet = profile.wallet, progression = profile.progression, recipes = profile.recipes, inventory = profile.inventory,
 			franchise = profile.franchise, commerce = { entitlements = profile.commerce.entitlements }, world = profile.world,
+			stats = { totalSold = profile.stats.totalSold or 0, totalSales = profile.stats.totalSales or 0, raids = profile.stats.raids or 0 },
 			growth = {
 				securityLevel = growth.securityLevel, workersByUid = growth.workersByUid, equippedBySlot = growth.equippedBySlot,
 				discoveredWorkerIds = growth.discoveredWorkerIds, luckLevel = growth.luckLevel, raidUpgrades = growth.raidUpgrades,
 				raidEquippedBySlot = growth.raidEquippedBySlot, questProgress = growth.questProgress,
+				extraWorkerSlots = growth.extraWorkerSlots or 0, raidMasteryById = growth.raidMasteryById or {},
+				raidMasteryUpgradeById = growth.raidMasteryUpgradeById or {},
 			},
 			operations = operations,
 		},
@@ -236,6 +245,9 @@ local actions = Actions.register(envA, {
 	catalog = Catalog, operations = Operations, profiles = profiles, now = os.time, guid = guid,
 	random = function() return random:NextNumber() end,
 	sendSnapshot = sendSnapshot, rankings = rankings, commerce = commerce,
+	canUsePaidProtection = function(player)
+		return paidProtectionEnabled and ctx.growth.canUsePaidRandom ~= nil and ctx.growth.canUsePaidRandom(player)
+	end,
 })
 
 if not growth or not world then
@@ -247,6 +259,16 @@ growth.register(envB)
 world.register(envC)
 growth.start(envB)
 world.start(envC)
+
+if not persistent then
+	local function refreshTestRank(data)
+		local profile = profiles.read(data.userId)
+		local player = active[data.userId]
+		if profile and player then rankings.update(profile, ctx.growth.getWorkerScore(profile), player.Name) end
+	end
+	subscribe("ProfileReady", refreshTestRank)
+	subscribe("ProfileCommitted", refreshTestRank)
+end
 
 assert(type(ctx.growth.getEffects) == "function" and type(ctx.growth.awardWorker) == "function"
 	and type(ctx.growth.getWorkerScore) == "function", "Growth v2 context is incomplete")
@@ -390,7 +412,7 @@ local function operate(userId, player, elapsed, now)
 		return
 	end
 	local balloon = ctx.world.getBalloonEffects(updated)
-	nextSale[userId] = now + Operations.arrivalSeconds(balloon)
+	nextSale[userId] = now + Operations.arrivalSeconds(balloon, updated.progression.houseLevel)
 	local recipeId = Operations.findStock(Catalog, updated)
 	if not recipeId then
 		return

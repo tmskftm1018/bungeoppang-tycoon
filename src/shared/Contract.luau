@@ -3,6 +3,10 @@
 export type ErrorCode =
 	"BAD_REQUEST" | "NOT_READY" | "PROTOCOL_MISMATCH" | "FORBIDDEN" | "NOT_ENOUGH"
 	| "COOLDOWN" | "EXPIRED" | "NO_SPACE" | "CONFLICT" | "UNAVAILABLE" | "RESTRICTED" | "INTERNAL"
+	| "ALREADY_OWNED" | "ALREADY_RAIDING" | "ATTACKER_COOLDOWN" | "DEAD" | "LEVEL_REQUIRED" | "MAX_LEVEL"
+	| "NOT_ENOUGH_EARNED" | "OWN_PLOT" | "OWNER_LOADING" | "OWNER_OFFLINE" | "PAID_RANDOM_RESTRICTED"
+	| "PLOT_EMPTY" | "POLICY_PENDING" | "PROTECTED_STOCK" | "PROTECTED" | "QUOTE_CHANGED"
+	| "TARGET_BUSY" | "TARGET_GONE" | "TARGET_UNAVAILABLE" | "TOO_FAR" | "VICTIM_COOLDOWN" | "VICTIM_HIT_CAP"
 export type RaidKind = "recipe" | "material"
 export type Currency = "money" | "diamonds"
 export type TransferState = "applied" | "pending" | "rejected"
@@ -27,8 +31,11 @@ export type PublicPlot = {
 	assignmentId: string,
 	houseLevel: number,
 	balloons: {{slotId: string, balloonId: string, skinId: string?}},
-	workers: {{slotId: string, workerId: string, rarityId: string}},
+	workers: {{slotId: string, workerId: string, rarityId: string, skinId: string?}},
 	shopSkinId: string?,
+	machineSkinId: string?,
+	franchiseCount: number?,
+	title: string?,
 }
 export type PublicWorld = { revision: number, plots: {PublicPlot} }
 export type SaleFx = {
@@ -56,6 +63,7 @@ export type Limits = {
 	workerSlotIds: {string},
 	workerBagCapacity: number,
 	balloonSlotIds: {string},
+	productionLines: number,
 }
 export type GrowthEffects = {
 	productionMultiplier: number,
@@ -66,7 +74,7 @@ export type GrowthEffects = {
 	rareMaterialChance: number,
 	franchiseChanceBonus: number,
 }
-export type Worker = { workerId: string, rarityId: string, level: number }
+export type Worker = { workerId: string, rarityId: string, level: number, abilityLevel: number? }
 export type Profile = {
 	schemaVersion: number,
 	userId: number,
@@ -78,9 +86,9 @@ export type Profile = {
 		temporaryById: {[string]: {expiresAt: number}},
 	},
 	inventory: {materialsById: {[string]: number}, stockByRecipeId: {[string]: number}},
-	franchise: {openedCount: number, protectionTickets: number},
-	commerce: {entitlements: {[string]: boolean}, paidLinkedMoney: number},
-	stats: {totalSales: number, produced: number, raids: number},
+	franchise: {openedCount: number, protectionTickets: number, title: string?},
+	commerce: {entitlements: {[string]: boolean}, paidLinkedMoney: number, paidLinkedDiamonds: number?},
+	stats: {totalSales: number, totalSold: number, produced: number, raids: number},
 	growth: {
 		securityLevel: number,
 		workersByUid: {[string]: Worker},
@@ -90,6 +98,8 @@ export type Profile = {
 		raidUpgrades: {[string]: any},
 		raidEquippedBySlot: {[string]: string},
 		questProgress: {[string]: any},
+		extraWorkerSlots: number?,
+		raidMasteryUpgradeById: {[string]: number}?,
 	},
 	world: {
 		balloonOwnedById: {[string]: {level: number, skinId: string?}},
@@ -110,6 +120,7 @@ export type Operations = {
 	activeRecipeId: string?,
 	batchEndsAt: number?,
 	blockingMaterialId: string?,
+	batchQuantity: number?,
 }
 export type Snapshot = {
 	contractVersion: number,
@@ -136,6 +147,9 @@ export type Context = {
 		getMaterial: (materialId: string) -> {[string]: any}?,
 		getLimits: (profile: Profile) -> Limits,
 		spendMoney: (draft: Profile, amount: number, purpose: "standard" | "earnedOnly") -> (boolean, ErrorCode?),
+		spendDiamonds: (draft: Profile, amount: number, purpose: "standard" | "earnedOnly") -> (boolean, ErrorCode?),
+		grantExperience: (draft: Profile, amount: number) -> boolean,
+		getWorkerSlotPrice: (profile: Profile) -> number?,
 	},
 	growth: {
 		getEffects: (profile: Profile, recipeId: string?) -> GrowthEffects,
@@ -177,6 +191,13 @@ local Errors = table.freeze({
 	FORBIDDEN = "FORBIDDEN", NOT_ENOUGH = "NOT_ENOUGH", COOLDOWN = "COOLDOWN",
 	EXPIRED = "EXPIRED", NO_SPACE = "NO_SPACE", CONFLICT = "CONFLICT",
 	UNAVAILABLE = "UNAVAILABLE", RESTRICTED = "RESTRICTED", INTERNAL = "INTERNAL",
+	ALREADY_OWNED = "ALREADY_OWNED", ALREADY_RAIDING = "ALREADY_RAIDING", ATTACKER_COOLDOWN = "ATTACKER_COOLDOWN",
+	DEAD = "DEAD", LEVEL_REQUIRED = "LEVEL_REQUIRED", MAX_LEVEL = "MAX_LEVEL", NOT_ENOUGH_EARNED = "NOT_ENOUGH_EARNED",
+	OWN_PLOT = "OWN_PLOT", OWNER_LOADING = "OWNER_LOADING", OWNER_OFFLINE = "OWNER_OFFLINE",
+	PAID_RANDOM_RESTRICTED = "PAID_RANDOM_RESTRICTED", PLOT_EMPTY = "PLOT_EMPTY", POLICY_PENDING = "POLICY_PENDING",
+	PROTECTED_STOCK = "PROTECTED_STOCK", PROTECTED = "PROTECTED", QUOTE_CHANGED = "QUOTE_CHANGED",
+	TARGET_BUSY = "TARGET_BUSY", TARGET_GONE = "TARGET_GONE", TARGET_UNAVAILABLE = "TARGET_UNAVAILABLE",
+	TOO_FAR = "TOO_FAR", VICTIM_COOLDOWN = "VICTIM_COOLDOWN", VICTIM_HIT_CAP = "VICTIM_HIT_CAP",
 })
 
 export type FieldKind = "id" | "version" | "quantity" | "boolean" | "currency" | "raidKind" | "gearSlot" | "idList"
@@ -203,12 +224,15 @@ local Actions: {[string]: ActionSpec} = table.freeze({
 	["Worker.Equip"] = action("B", { workerUid = "id", slotId = "id" }),
 	["Worker.Unequip"] = action("B", { slotId = "id" }),
 	["Worker.Upgrade"] = action("B", { workerUid = "id" }),
+	["Worker.UpgradeAbility"] = action("B", { workerUid = "id" }),
+	["Worker.BuySlot"] = action("B", {}),
 	["Worker.Fuse"] = action("B", { workerUids = "idList" }),
 	["Security.Upgrade"] = action("B", {}),
 	["Raid.Inspect"] = action("B", { plotId = "id", kind = "raidKind" }),
 	["Raid.Start"] = action("B", { plotId = "id", kind = "raidKind", targetId = "id" }),
 	["Raid.Cancel"] = action("B", { raidId = "id" }),
 	["Raid.Upgrade"] = action("B", { upgradeId = "id" }),
+	["Raid.UpgradeMastery"] = action("B", { materialId = "id" }),
 	["Raid.Equip"] = action("B", { slotId = "gearSlot", itemId = "id" }),
 	["Raid.ActivateSkill"] = action("B", {}),
 	["Luck.Preview"] = action("B", {}),

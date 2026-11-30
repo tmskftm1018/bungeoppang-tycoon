@@ -26,7 +26,8 @@ function Effects.equippedWorkers(G, profile)
 				workerUid = uid,
 				def = def,
 				record = record,
-				power = Effects.workerPower(cfg, record.rarityId, record.level),
+				power = Effects.workerPower(cfg, record.rarityId, record.level)
+					* (1 + (record.abilityLevel or 0) * cfg.ability.bonusPerLevel),
 			})
 		end
 	end

@@ -44,7 +44,7 @@ function Workers.score(G, profile): number
 	for _, record in Util.growthView(profile).workersByUid do
 		local rarity = G.cfg.raritiesById[record.rarityId]
 		if rarity then
-			total += rarity.score * (record.level or 1)
+			total += rarity.score * ((record.level or 1) + 2 * (record.abilityLevel or 0))
 		end
 	end
 	return total
@@ -226,6 +226,48 @@ function Workers.upgradeCost(G, record): number
 	return rarity.upgradeBase * (record.level or 1)
 end
 
+function Workers.abilityPrice(G, record): number
+	return G.cfg.raritiesById[record.rarityId].upgradeBase * 3 * (1 + (record.abilityLevel or 0))
+end
+
+function Workers.upgradeAbility(G, player, payload)
+	local ok, result = G.ctx.data.mutate(player.UserId, function(draft)
+		local worker = Util.ensureGrowth(draft).workersByUid[payload.workerUid]
+		if not worker or not G.cfg.raritiesById[worker.rarityId] then
+			return false, "FORBIDDEN"
+		end
+		local rules = G.cfg.ability
+		local level = worker.abilityLevel or 0
+		if worker.level < rules.minimumWorkerLevel then return false, "LEVEL_REQUIRED" end
+		if level >= rules.maxLevel then return false, "MAX_LEVEL" end
+		local price = Workers.abilityPrice(G, worker)
+		local paid, reason = Util.spend(G, draft, "money", price, "standard")
+		if not paid then return false, reason end
+		worker.abilityLevel = level + 1
+		Quests.bump(G, draft, "upgraded", 1)
+		return true, { workerUid = payload.workerUid, abilityLevel = worker.abilityLevel, paidAmount = price }
+	end)
+	if not ok then return false, nil, Util.errorCode(result) end
+	return true, result
+end
+
+function Workers.buySlot(G, player)
+	local priceFor = G.ctx.economy.getWorkerSlotPrice
+	if not priceFor then return false, nil, "UNAVAILABLE" end
+	local ok, result = G.ctx.data.mutate(player.UserId, function(draft)
+		local price = priceFor(draft)
+		if not price then return false, "MAX_LEVEL" end
+		local paid, reason = Util.spend(G, draft, "money", price, "standard")
+		if not paid then return false, reason end
+		local growth = Util.ensureGrowth(draft)
+		growth.extraWorkerSlots += 1
+		Quests.bump(G, draft, "upgraded", 1)
+		return true, { extraWorkerSlots = growth.extraWorkerSlots, paidAmount = price }
+	end)
+	if not ok then return false, nil, Util.errorCode(result) end
+	return true, result
+end
+
 function Workers.upgrade(G, player, payload)
 	if not Util.isId(payload.workerUid) then
 		return false, nil, "BAD_REQUEST"
@@ -266,7 +308,7 @@ local function checkFuseInputs(G, growth, uids)
 	for _, uid in growth.equippedBySlot do
 		equipped[uid] = true
 	end
-	local rarityId, roleId, sameRole = nil, nil, true
+	local rarityId, roleId = nil, nil
 	for _, uid in uids do
 		local record = growth.workersByUid[uid]
 		if record == nil then
@@ -283,15 +325,13 @@ local function checkFuseInputs(G, growth, uids)
 			rarityId, roleId = record.rarityId, def.roleId
 		elseif record.rarityId ~= rarityId then
 			return nil, "BAD_REQUEST"
-		elseif def.roleId ~= roleId then
-			sameRole = false
 		end
 	end
 	local nextRarity = cfg.fuse.nextRarity[rarityId]
 	if nextRarity == nil then
 		return nil, "UNAVAILABLE"
 	end
-	return { rarityId = rarityId, nextRarity = nextRarity, roleId = sameRole and roleId or nil }, nil
+	return { rarityId = rarityId, nextRarity = nextRarity, roleId = roleId }, nil
 end
 
 function Workers.fuse(G, player, payload)
@@ -322,13 +362,8 @@ function Workers.fuse(G, player, payload)
 	if plan == nil then
 		return false, nil, err
 	end
-	-- 결과 역할 추첨은 mutate 밖에서 1회
-	local roleId = plan.roleId
-	if roleId == nil then
-		local index = math.clamp(math.floor(G.env.random() * #cfg.roles) + 1, 1, #cfg.roles)
-		roleId = cfg.roles[index]
-	end
-	local workerId = roleId .. "_" .. plan.nextRarity
+	-- 합성 결과는 입력 목록 첫 알바생의 역할과 다음 등급으로 확정된다.
+	local workerId = plan.roleId .. "_" .. plan.nextRarity
 	local workerUid = G.env.newId()
 
 	local ok, result = G.ctx.data.mutate(userId, function(draft)
@@ -340,14 +375,21 @@ function Workers.fuse(G, player, payload)
 		if again.rarityId ~= plan.rarityId or again.roleId ~= plan.roleId then
 			return false, "CONFLICT"
 		end
+		local cost = cfg.fuse.costByRarity[plan.rarityId]
+		local paid, reason = Util.spend(G, draft, "money", cost, "standard")
+		if not paid then return false, reason end
 		for _, uid in uids do
 			growth.workersByUid[uid] = nil
+			local cosmetics = draft.world and draft.world.cosmetics
+			if cosmetics and cosmetics.appliedByTargetId then
+				cosmetics.appliedByTargetId["worker:" .. uid] = nil
+			end
 		end
 		local awarded, awardErr = Workers.award(G, draft, workerId, plan.nextRarity, workerUid)
 		if not awarded then
 			return false, awardErr
 		end
-		return true, { workerUid = workerUid, workerId = workerId, rarityId = plan.nextRarity, consumed = uids }
+		return true, { workerUid = workerUid, workerId = workerId, rarityId = plan.nextRarity, consumed = uids, paidAmount = cost }
 	end)
 	if not ok then
 		return false, nil, Util.errorCode(result)

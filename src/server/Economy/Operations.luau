@@ -28,6 +28,24 @@ function Operations.spendMoney(draft, amount, purpose)
 	return true
 end
 
+function Operations.spendDiamonds(draft, amount, purpose)
+	if type(amount) ~= "number" or amount < 0 or amount > MAX_AMOUNT or amount % 1 ~= 0
+		or (purpose ~= "standard" and purpose ~= "earnedOnly")
+	then
+		return false, "BAD_REQUEST"
+	end
+	local paid = draft.commerce.paidLinkedDiamonds or 0
+	local available = draft.wallet.diamonds - (if purpose == "earnedOnly" then paid else 0)
+	if available < amount then
+		return false, "NOT_ENOUGH"
+	end
+	draft.wallet.diamonds -= amount
+	if purpose == "standard" then
+		draft.commerce.paidLinkedDiamonds = math.max(0, paid - amount)
+	end
+	return true
+end
+
 function Operations.reservedIncoming(profile, materialId)
 	local count = 0
 	for _, marker in pairs(profile.internal.transferMarks) do
@@ -55,31 +73,40 @@ function Operations.recipeAccess(profile, recipeId, now)
 	return nil
 end
 
-local function neededMaterial(catalog, profile, recipeId, materialMultiplier)
+local function ingredientCost(catalog, profile, recipeId, quantity, materialMultiplier)
 	local materials = profile.inventory.materialsById
-	local cost = {}
+	local cost, nextCredit = {}, {}
+	local credits = profile.internal.materialCreditById or {}
 	for id, base in pairs(catalog.recipes[recipeId].ingredientsById) do
-		cost[id] = math.max(1, math.ceil(base * materialMultiplier))
+		local exact = base * quantity * materialMultiplier - (credits[id] or 0)
+		cost[id] = math.max(0, math.ceil(exact - 1e-8))
+		nextCredit[id] = math.clamp(cost[id] - exact, 0, 1)
 	end
 	for _, id in ipairs(catalog.materialIds) do
 		if cost[id] and (materials[id] or 0) < cost[id] then
-			return id, cost
+			return id, cost, nextCredit
 		end
 	end
-	return nil, cost
+	return nil, cost, nextCredit
 end
 
-local function addXp(profile, amount)
+local function materialMultiplier(growth, recipeLevel)
+	return finite(growth.materialCostMultiplier, 1, 0.2, 4) * (1 - (recipeLevel - 1) * 0.025)
+end
+
+function Operations.addXp(profile, amount)
 	local current = profile.progression
 	local multiplier = if profile.commerce.entitlements.doubleXp then 2 else 1
 	current.xp = math.min(MAX_AMOUNT, current.xp + amount * multiplier)
 	current.level = math.max(current.level, math.min(1000, 1 + math.floor(math.sqrt(current.xp / 50))))
+	return true
 end
 
 function Operations.describe(catalog, profile, now, serverTime, growth)
 	local batch = profile.internal.batch
 	if batch then
-		return { status = "producing", activeRecipeId = batch.recipeId, batchEndsAt = serverTime + batch.remaining }
+		return { status = "producing", activeRecipeId = batch.recipeId, batchEndsAt = serverTime + batch.remaining,
+			batchQuantity = batch.quantity or 1 }
 	end
 	local recipeId = profile.recipes.selectedId
 	if not recipeId or not catalog.recipes[recipeId] or not Operations.recipeAccess(profile, recipeId, now) then
@@ -88,7 +115,8 @@ function Operations.describe(catalog, profile, now, serverTime, growth)
 	if (profile.inventory.stockByRecipeId[recipeId] or 0) >= catalog.limits(profile).stockPerRecipe then
 		return { status = "stockFull", activeRecipeId = recipeId }
 	end
-	local materialId = neededMaterial(catalog, profile, recipeId, finite(growth.materialCostMultiplier, 1, 0.2, 4))
+	local access = Operations.recipeAccess(profile, recipeId, now) or 1
+	local materialId = ingredientCost(catalog, profile, recipeId, 1, materialMultiplier(growth, access))
 	if materialId then
 		return { status = "materialsNeeded", activeRecipeId = recipeId, blockingMaterialId = materialId }
 	end
@@ -108,10 +136,11 @@ function Operations.advanceProduction(catalog, profile, elapsed, now, effects)
 		if not catalog.recipes[recipeId] then
 			return true, { step = "reset" }
 		end
-		inventory.stockByRecipeId[recipeId] = (inventory.stockByRecipeId[recipeId] or 0) + 1
-		profile.stats.produced = math.min(MAX_AMOUNT, profile.stats.produced + 1)
-		addXp(profile, 3)
-		return true, { step = "completed", recipeId = recipeId, quantity = 1 }
+		local quantity = batch.quantity or 1
+		inventory.stockByRecipeId[recipeId] = (inventory.stockByRecipeId[recipeId] or 0) + quantity
+		profile.stats.produced = math.min(MAX_AMOUNT, profile.stats.produced + quantity)
+		Operations.addXp(profile, quantity * 3)
+		return true, { step = "completed", recipeId = recipeId, quantity = quantity }
 	end
 	local recipeId = profile.recipes.selectedId
 	local recipe = recipeId and catalog.recipes[recipeId]
@@ -119,16 +148,24 @@ function Operations.advanceProduction(catalog, profile, elapsed, now, effects)
 	if not recipeLevel or (inventory.stockByRecipeId[recipeId] or 0) >= catalog.limits(profile).stockPerRecipe then
 		return false, "NOT_READY"
 	end
-	local blocking, ingredients = neededMaterial(catalog, profile, recipeId, finite(effects.materialCostMultiplier, 1, 0.2, 4))
+	local limits = catalog.limits(profile)
+	local quantity = math.min(limits.productionLines, limits.stockPerRecipe - (inventory.stockByRecipeId[recipeId] or 0))
+	local multiplier = materialMultiplier(effects, recipeLevel)
+	local blocking, ingredients, credits = ingredientCost(catalog, profile, recipeId, quantity, multiplier)
+	while blocking and quantity > 1 do
+		quantity -= 1
+		blocking, ingredients, credits = ingredientCost(catalog, profile, recipeId, quantity, multiplier)
+	end
 	if blocking then
 		return false, "NOT_ENOUGH"
 	end
 	for id, amount in pairs(ingredients) do
-		inventory.materialsById[id] -= amount
+		inventory.materialsById[id] = (inventory.materialsById[id] or 0) - amount
+		profile.internal.materialCreditById[id] = credits[id]
 	end
 	local speed = finite(effects.productionMultiplier, 1, 0.25, 6)
 	speed *= 1 + (profile.progression.houseLevel - 1) * 0.1 + (recipeLevel - 1) * 0.07
-	profile.internal.batch = { recipeId = recipeId, remaining = math.max(0.75, recipe.seconds / speed) }
+	profile.internal.batch = { recipeId = recipeId, quantity = quantity, remaining = math.max(0.75, recipe.seconds / speed) }
 	return true, { step = "started", recipeId = recipeId }
 end
 
@@ -190,16 +227,20 @@ function Operations.sell(catalog, profile, recipeId, growth, balloon, rolls)
 	wallet.money += earned + paid
 	profile.commerce.paidLinkedMoney += paid
 	profile.stats.totalSales = math.min(MAX_AMOUNT, profile.stats.totalSales + earned + paid)
-	addXp(profile, quantity * 5)
-	if rolls.rare < finite(growth.rareMaterialChance, 0, 0, 1) and Operations.materialSpace(catalog, profile, "rainbow_sugar") > 0 then
+	profile.stats.totalSold = math.min(MAX_AMOUNT, (profile.stats.totalSold or 0) + quantity)
+	Operations.addXp(profile, quantity * 5)
+	local bonusMaterial = if tier.id == "hidden" then "star_dust" else "rainbow_sugar"
+	if (tier.id == "hidden" or rolls.rare < finite(growth.rareMaterialChance, 0, 0, 1))
+		and Operations.materialSpace(catalog, profile, bonusMaterial) > 0
+	then
 		local materials = profile.inventory.materialsById
-		materials.rainbow_sugar = (materials.rainbow_sugar or 0) + 1
+		materials[bonusMaterial] = (materials[bonusMaterial] or 0) + 1
 	end
 	return true, { recipeId = recipeId, quantity = quantity, customerTierId = tier.id, mainRevenue = main, franchiseRevenue = franchise }
 end
 
-function Operations.arrivalSeconds(effects)
-	return 4 / finite(effects.arrivalMultiplier, 1, 0.25, 5)
+function Operations.arrivalSeconds(effects, houseLevel)
+	return 4 / (finite(effects.arrivalMultiplier, 1, 0.25, 5) * (1 + ((houseLevel or 1) - 1) * 0.08))
 end
 
 return Operations

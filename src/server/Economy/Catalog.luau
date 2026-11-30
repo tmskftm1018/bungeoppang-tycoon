@@ -27,6 +27,8 @@ Catalog.recipes = {
 	space = { tierId = "hidden", price = 5000, seconds = 12, unlockCost = 90000, house = 8, ingredientsById = { flour = 3, star_dust = 1 } },
 }
 Catalog.houseCosts = { 0, 200, 900, 2600, 7500, 21000, 60000, 145000 }
+Catalog.houseNames = { "길거리 노점", "작은 포장마차", "붕어빵 전문점", "대형 붕어빵 매장", "복합 음식점", "붕어빵 공장", "프랜차이즈 본사", "글로벌 기업" }
+Catalog.productionLines = { 1, 1, 2, 2, 3, 3, 4, 4 }
 Catalog.customerTiers = {
 	{ id = "normal", house = 1, recipe = 1, weight = 100, quantity = 1, multiplier = 1 },
 	{ id = "good", house = 2, recipe = 2, weight = 25, quantity = 2, multiplier = 1.1 },
@@ -51,12 +53,16 @@ Catalog.passItems = {
 }
 Catalog.productItems = {
 	{ id = "diamonds_small", diamonds = 50 },
+	{ id = "protection_ticket_pack", protectionTickets = 3, needsProtectionApproval = true },
 	{ id = "shop_skin_winter", cosmeticId = "shop_skin_winter" },
 	{ id = "worker_skin_winter", cosmeticId = "worker_skin_winter" },
 	{ id = "machine_skin_winter", cosmeticId = "machine_skin_winter" },
 	{ id = "balloon_skin_winter", cosmeticId = "balloon_skin_winter" },
 }
 Catalog.protectionMoneyPrice = 200
+Catalog.protectionDiamondPrice = 10
+Catalog.franchiseTitles = { [4] = "지역 대표 점주", [6] = "가맹사업 본부장", [7] = "붕어빵 프랜차이즈 CEO" }
+Catalog.extraWorkerSlotCosts = { 700, 2800, 9000 }
 
 local function indexedSlots(prefix, count)
 	local slots = {}
@@ -69,13 +75,15 @@ end
 function Catalog.limits(profile)
 	local level = profile.progression.houseLevel
 	local perks = profile.commerce.entitlements
-	local extra = if perks.extraStorage then 1.5 else 1
+	local extra = (if perks.extraStorage then 1.5 else 1) * (if perks.vip then 1.15 else 1)
+	local extraSlots = math.clamp(math.floor(tonumber(profile.growth.extraWorkerSlots) or 0), 0, #Catalog.extraWorkerSlotCosts)
 	return {
 		materialPerId = math.floor((20 + (level - 1) * 16) * extra),
 		stockPerRecipe = math.floor((8 + (level - 1) * 6) * extra),
 		workerBagCapacity = math.floor((10 + level * 5) * extra),
-		workerSlotIds = indexedSlots("worker_", 1 + math.floor((level - 1) / 2) + (if perks.extraWorkerSlot then 1 else 0)),
+		workerSlotIds = indexedSlots("worker_", 1 + math.floor((level - 1) / 2) + extraSlots + (if perks.extraWorkerSlot then 1 else 0)),
 		balloonSlotIds = indexedSlots("balloon_", 1 + math.floor((level - 1) / 2)),
+		productionLines = Catalog.productionLines[level] or 1,
 	}
 end
 
@@ -103,11 +111,13 @@ function Catalog.public(profile)
 	end
 	for level, cost in ipairs(Catalog.houseCosts) do
 		table.insert(houses, {
-			id = tostring(level), labelKey = "house." .. tostring(level),
+			id = tostring(level), labelKey = "house." .. tostring(level), name = Catalog.houseNames[level],
 			available = level == profile.progression.houseLevel + 1, price = { currency = "money", amount = cost },
+			productionLines = Catalog.productionLines[level],
 		})
 	end
-	return { materials = materials, recipes = recipes, houseLevels = houses }
+	return { materials = materials, recipes = recipes, houseLevels = houses,
+		protectionPrices = { money = Catalog.protectionMoneyPrice, diamonds = Catalog.protectionDiamondPrice } }
 end
 
 for _, recipe in pairs(Catalog.recipes) do

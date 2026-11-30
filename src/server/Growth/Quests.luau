@@ -15,12 +15,35 @@ function Quests.nextResetAt(G, unixNow: number): number
 	return (Quests.periodKey(G, unixNow) + 1) * 86400 + G.cfg.questResetUtcHour * 3600
 end
 
-local function refresh(G, qp, key: number, unixNow: number)
+local function cycleFor(G, kind: string, unixNow: number): (number, number?)
+	if kind == "daily" then
+		return Quests.periodKey(G, unixNow), Quests.nextResetAt(G, unixNow)
+	elseif kind == "event" then
+		-- Unix epoch is Thursday. Shift the recurring market event to Monday UTC.
+		local week = math.floor((unixNow + 3 * 86400) / 604800)
+		return week, (week + 1) * 604800 - 3 * 86400
+	end
+	return 0, nil
+end
+
+local function progressFor(G, qp, quest, profile, unixNow: number)
+	local cycle, resetAt = cycleFor(G, quest.kind, unixNow)
+	if quest.kind == "milestone" then
+		local value = if quest.metric == "playerLevel" then (profile.progression or {}).level else (profile.franchise or {}).openedCount
+		return value or 0, cycle, resetAt
+	end
+	local metrics = qp._total
+	if quest.kind == "daily" then
+		metrics = if qp._period == cycle then qp._daily else nil
+	elseif quest.kind == "event" then
+		metrics = if qp._eventPeriod == cycle then qp._event else nil
+	end
+	return (if type(metrics) == "table" then metrics[quest.metric] or 0 else 0), cycle, resetAt
+end
+
+local function refresh(G, qp, profile, unixNow: number)
 	for _, quest in G.cfg.quests do
-		local daily = quest.kind == "daily"
-		local metrics = daily and qp._daily or qp._total
-		local value = metrics[quest.metric] or 0
-		local cycle = daily and key or 0
+		local value, cycle, resetAt = progressFor(G, qp, quest, profile, unixNow)
 		local entry = qp[quest.id]
 		if type(entry) ~= "table" then
 			entry = {}
@@ -34,7 +57,7 @@ local function refresh(G, qp, key: number, unixNow: number)
 		entry.target = quest.target
 		entry.progress = math.min(value, quest.target)
 		entry.completed = value >= quest.target
-		entry.resetAt = daily and Quests.nextResetAt(G, unixNow) or nil
+		entry.resetAt = resetAt
 	end
 end
 
@@ -59,20 +82,26 @@ local function ensureProgress(G, draft)
 		qp._period = key
 		qp._daily = {}
 	end
-	refresh(G, qp, key, unixNow)
+	local eventKey = cycleFor(G, "event", unixNow)
+	if qp._eventPeriod ~= eventKey or type(qp._event) ~= "table" then
+		qp._eventPeriod = eventKey
+		qp._event = {}
+	end
+	refresh(G, qp, draft, unixNow)
 	return qp
 end
 
-local function addMetric(G, qp, metric: string, amount: number)
+local function addMetric(G, qp, draft, metric: string, amount: number)
 	qp._daily[metric] = (qp._daily[metric] or 0) + amount
 	qp._total[metric] = (qp._total[metric] or 0) + amount
+	qp._event[metric] = (qp._event[metric] or 0) + amount
 	local unixNow = G.env.unixNow()
-	refresh(G, qp, Quests.periodKey(G, unixNow), unixNow)
+	refresh(G, qp, draft, unixNow)
 end
 
 -- B 자신의 변경(보안/알바/약탈 강화 등) 안에서 직접 진행을 올린다(같은 커밋).
 function Quests.bump(G, draft, metric: string, amount: number)
-	addMetric(G, ensureProgress(G, draft), metric, amount)
+	addMetric(G, ensureProgress(G, draft), draft, metric, amount)
 end
 
 -- 공용 이벤트 1건 적용. 이미 처리한 이벤트면 (false, "DUPLICATE").
@@ -87,7 +116,7 @@ function Quests.applyEvent(G, draft, eventKey: string, metric: string, amount: n
 		local old = table.remove(qp._seenOrder, 1)
 		qp._seen[old] = nil
 	end
-	addMetric(G, qp, metric, amount)
+	addMetric(G, qp, draft, metric, amount)
 	return true, nil
 end
 
@@ -131,15 +160,11 @@ end
 function Quests.view(G, profile)
 	local qp = Util.growthView(profile).questProgress
 	local unixNow = G.env.unixNow()
-	local key = Quests.periodKey(G, unixNow)
-	local daily = (qp._period == key and type(qp._daily) == "table") and qp._daily or {}
-	local total = type(qp._total) == "table" and qp._total or {}
 	local list = {}
 	for _, quest in G.cfg.quests do
-		local isDaily = quest.kind == "daily"
-		local value = (isDaily and daily or total)[quest.metric] or 0
+		local value, cycle, resetAt = progressFor(G, qp, quest, profile, unixNow)
 		local entry = qp[quest.id]
-		local claimed = type(entry) == "table" and entry.claimed == true and entry.cycleId == (isDaily and key or 0)
+		local claimed = type(entry) == "table" and entry.claimed == true and entry.cycleId == cycle
 		table.insert(list, {
 			id = quest.id,
 			labelKey = quest.labelKey,
@@ -150,7 +175,7 @@ function Quests.view(G, profile)
 			progress = math.min(value, quest.target),
 			completed = value >= quest.target,
 			claimed = claimed,
-			resetAt = isDaily and Quests.nextResetAt(G, unixNow) or nil,
+			resetAt = resetAt,
 			reward = table.clone(quest.reward),
 		})
 	end

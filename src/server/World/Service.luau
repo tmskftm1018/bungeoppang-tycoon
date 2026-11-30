@@ -67,6 +67,9 @@ local function spendCurrency(ctx: any, draft: any, price: Catalog.Price): (boole
 	if price.currency == "money" then
 		return ctx.economy.spendMoney(draft, price.amount, "standard")
 	elseif price.currency == "diamonds" then
+		if ctx.economy.spendDiamonds then
+			return ctx.economy.spendDiamonds(draft, price.amount, "standard")
+		end
 		if typeof(draft.wallet) ~= "table" or typeof(draft.wallet.diamonds) ~= "number" then
 			return false, "INTERNAL"
 		end
@@ -77,6 +80,12 @@ local function spendCurrency(ctx: any, draft: any, price: Catalog.Price): (boole
 		return true, nil
 	end
 	return false, "BAD_REQUEST"
+end
+
+local function hasCosmetic(profile: any, owned: any, def: Catalog.CosmeticDef): boolean
+	local perks = profile.commerce and profile.commerce.entitlements
+	return owned[def.id] == true or (def.entitlement ~= nil and perks ~= nil and perks[def.entitlement] == true)
+		or (def.franchiseCount ~= nil and (profile.franchise and profile.franchise.openedCount or 0) >= def.franchiseCount)
 end
 
 -- 순수 함수: 유효하게 배치된 풍선 광고 효과만 합산하고 상한 적용
@@ -183,18 +192,23 @@ local function buildWorldCatalog(ctx: any, profile: any)
 
 	local cosmetics = {}
 	for _, cosDef in ipairs(Catalog.COSMETICS) do
-		local available = houseLevel >= cosDef.minHouseLevel
+		local earned = hasCosmetic(profile, ownedCosmetics, cosDef)
+		local available = houseLevel >= cosDef.minHouseLevel and not cosDef.entitlement and not cosDef.franchiseCount and not cosDef.premium
 		local entry: { [string]: any } = {
 			id = cosDef.id,
 			labelKey = cosDef.labelKey,
 			available = available,
 			price = { currency = cosDef.price.currency, amount = cosDef.price.amount },
 			targetType = cosDef.targetType,
-			owned = ownedCosmetics[cosDef.id] == true,
+			owned = earned,
 			assetKey = cosDef.assetKey,
 		}
 		if not available then
 			entry.reasonCode = "FORBIDDEN"
+			entry.reasonText = if cosDef.entitlement then "VIP 소유 시 사용 가능"
+				elseif cosDef.franchiseCount then tostring(cosDef.franchiseCount) .. "호점 달성 보상"
+				elseif cosDef.premium then "프리미엄 상점에서 판매"
+				else "가게 " .. tostring(cosDef.minHouseLevel) .. "단계에서 해금"
 		end
 		table.insert(cosmetics, entry)
 	end
@@ -203,6 +217,7 @@ local function buildWorldCatalog(ctx: any, profile: any)
 		balloons = balloons,
 		balloonSlots = balloonSlots,
 		cosmetics = cosmetics,
+		effects = computeBalloonEffects(ctx, profile),
 	}
 end
 
@@ -428,10 +443,10 @@ function Service.register(ctx: any)
 
 		local ok, resOrErr = ctx.data.mutate(player.UserId, function(draft: any)
 			local world = ensureWorldDraft(draft)
-			if world.cosmetics.ownedById[def.id] == true then
+			if hasCosmetic(draft, world.cosmetics.ownedById, def) then
 				return false, "CONFLICT"
 			end
-			if getHouseLevel(draft) < def.minHouseLevel then
+			if getHouseLevel(draft) < def.minHouseLevel or def.premium or def.entitlement or def.franchiseCount then
 				return false, "FORBIDDEN"
 			end
 			local paid, payErr = spendCurrency(ctx, draft, def.price)
@@ -463,15 +478,21 @@ function Service.register(ctx: any)
 		local targetId = payload.targetId
 		local ok, resOrErr = ctx.data.mutate(player.UserId, function(draft: any)
 			local world = ensureWorldDraft(draft)
-			if world.cosmetics.ownedById[def.id] ~= true then
+			if not hasCosmetic(draft, world.cosmetics.ownedById, def) then
 				return false, "FORBIDDEN"
 			end
 
-			if def.targetType == "shop" then
-				if targetId ~= "shop" then
+			if def.targetType == "shop" or def.targetType == "machine" then
+				if targetId ~= def.targetType then
 					return false, "BAD_REQUEST"
 				end
-				world.cosmetics.appliedByTargetId["shop"] = def.id
+				world.cosmetics.appliedByTargetId[targetId] = def.id
+				return true, { cosmeticId = def.id, targetId = targetId }
+			elseif def.targetType == "worker" then
+				if not (draft.growth and draft.growth.workersByUid and draft.growth.workersByUid[targetId]) then
+					return false, "FORBIDDEN"
+				end
+				world.cosmetics.appliedByTargetId["worker:" .. targetId] = def.id
 				return true, { cosmeticId = def.id, targetId = targetId }
 			elseif def.targetType == "balloon" then
 				local ownedBalloon = world.balloonOwnedById[targetId]

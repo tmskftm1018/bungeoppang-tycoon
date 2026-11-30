@@ -27,6 +27,7 @@ export type PublicWorker = {
 	slotId: string,
 	workerId: string,
 	rarityId: string,
+	skinId: string?,
 }
 
 export type PublicPlot = {
@@ -37,6 +38,9 @@ export type PublicPlot = {
 	balloons: { PublicBalloon },
 	workers: { PublicWorker },
 	shopSkinId: string?,
+	machineSkinId: string?,
+	franchiseCount: number?,
+	title: string?,
 }
 
 export type PublicWorld = {
@@ -210,6 +214,29 @@ local function ensureFallbackWorld(): Folder
 	return root
 end
 
+local function completePlaza(root: Folder)
+	local plaza = root:FindFirstChild("Plaza")
+	if not plaza then return end
+	local sites = {
+		{ id = "Shop_Franchise", label = "가맹점 센터", menu = "Franchise", position = Vector3.new(-28, 2.5, 14), color = Color3.fromRGB(131, 94, 181) },
+		{ id = "Shop_Commerce", label = "프리미엄 상점", menu = "Commerce", position = Vector3.new(28, 2.5, 14), color = Color3.fromRGB(190, 112, 67) },
+		{ id = "WeeklyMarket", label = "주간 이벤트", menu = "Quests", position = Vector3.new(0, 2.5, 31), color = Color3.fromRGB(77, 142, 131) },
+	}
+	local existing = {}
+	for _, child in ipairs(plaza:GetChildren()) do
+		local menu = child:GetAttribute("MenuId")
+		if typeof(menu) == "string" then existing[menu] = true end
+	end
+	for _, site in ipairs(sites) do
+		if not existing[site.menu] then
+			local kiosk = createDefaultAnchorPart(plaza, site.id, site.position, Vector3.new(6, 5, 4), site.color)
+			kiosk:SetAttribute("MenuId", site.menu)
+			kiosk:SetAttribute("DisplayLabel", site.label)
+			createWorldLabel(kiosk, site.label, Color3.fromRGB(255, 236, 194), 3.5)
+		end
+	end
+end
+
 function PlotManager.new(options: { headless: boolean?, plotCount: number? }?)
 	local self = setmetatable({}, PlotManager)
 	self._plotsById = {} :: { [string]: InternalPlot }
@@ -249,6 +276,7 @@ end
 
 function PlotManager:_discoverWorkspacePlots()
 	local worldRoot = ensureFallbackWorld()
+	completePlaza(worldRoot)
 	local plotsFolder = worldRoot:FindFirstChild("Plots")
 	if not plotsFolder then
 		return
@@ -321,6 +349,9 @@ local function buildPublicSummary(plot: InternalPlot, profile: any): PublicPlot
 
 	local balloons: { PublicBalloon } = {}
 	local worldData = if profile then profile.world else nil
+	local skinTargets = if worldData and worldData.cosmetics then worldData.cosmetics.appliedByTargetId or {} else {}
+	local perks = if profile and profile.commerce then profile.commerce.entitlements or {} else {}
+	local franchise = if profile and profile.franchise then profile.franchise else {}
 	local balloonOwned = if worldData and worldData.balloonOwnedById then worldData.balloonOwnedById else {}
 	local balloonEquipped = if worldData and worldData.balloonEquippedBySlot then worldData.balloonEquippedBySlot else {}
 	local validSlotSet: { [string]: boolean } = {}
@@ -356,6 +387,7 @@ local function buildPublicSummary(plot: InternalPlot, profile: any): PublicPlot
 				slotId = slotId,
 				workerId = w.workerId,
 				rarityId = w.rarityId,
+				skinId = skinTargets["worker:" .. workerUid],
 			})
 		end
 	end
@@ -363,13 +395,7 @@ local function buildPublicSummary(plot: InternalPlot, profile: any): PublicPlot
 		return a.slotId < b.slotId
 	end)
 
-	local shopSkinId: string? = nil
-	if worldData and worldData.cosmetics and worldData.cosmetics.appliedByTargetId then
-		local applied = worldData.cosmetics.appliedByTargetId["shop"]
-		if typeof(applied) == "string" and applied ~= "" then
-			shopSkinId = applied
-		end
-	end
+	local shopSkinId = skinTargets.shop or (if perks.vip then "vip_market" else nil)
 
 	local summary: PublicPlot = {
 		plotId = plot.plotId,
@@ -378,6 +404,9 @@ local function buildPublicSummary(plot: InternalPlot, profile: any): PublicPlot
 		houseLevel = houseLevel,
 		balloons = balloons,
 		workers = workers,
+		machineSkinId = skinTargets.machine,
+		franchiseCount = franchise.openedCount or 0,
+		title = franchise.title or (if perks.vip then "VIP" else nil),
 	}
 	if shopSkinId ~= nil then
 		summary.shopSkinId = shopSkinId
@@ -394,6 +423,9 @@ local function summaryEquals(a: PublicPlot?, b: PublicPlot?): boolean
 		or a.assignmentId ~= b.assignmentId
 		or a.houseLevel ~= b.houseLevel
 		or a.shopSkinId ~= b.shopSkinId
+		or a.machineSkinId ~= b.machineSkinId
+		or a.franchiseCount ~= b.franchiseCount
+		or a.title ~= b.title
 		or #a.balloons ~= #b.balloons
 		or #a.workers ~= #b.workers
 	then
@@ -407,7 +439,7 @@ local function summaryEquals(a: PublicPlot?, b: PublicPlot?): boolean
 	end
 	for i = 1, #a.workers do
 		local wa, wb = a.workers[i], b.workers[i]
-		if wa.slotId ~= wb.slotId or wa.workerId ~= wb.workerId or wa.rarityId ~= wb.rarityId then
+		if wa.slotId ~= wb.slotId or wa.workerId ~= wb.workerId or wa.rarityId ~= wb.rarityId or wa.skinId ~= wb.skinId then
 			return false
 		end
 	end
@@ -539,10 +571,11 @@ function PlotManager:getPublicWorld(): PublicWorld
 				houseLevel = src.houseLevel,
 				balloons = balloonsCopy,
 				workers = workersCopy,
+				shopSkinId = src.shopSkinId,
+				machineSkinId = src.machineSkinId,
+				franchiseCount = src.franchiseCount,
+				title = src.title,
 			}
-			if src.shopSkinId ~= nil then
-				item.shopSkinId = src.shopSkinId
-			end
 			table.insert(plots, item)
 		end
 	end

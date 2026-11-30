@@ -5,6 +5,7 @@
 local RunService = game:GetService("RunService")
 
 local Theme = require(script.Parent.Theme)
+local Labels = require(script.Parent.Labels)
 
 local HUD = {}
 HUD.__index = HUD
@@ -27,7 +28,7 @@ local ONBOARDING_TEXT = {
 	[2] = "2/5 재료 상점에서 붕어빵 재료를 구매하세요.",
 	[3] = "3/5 자동 생산·첫 판매가 완료될 때까지 지켜보세요.",
 	[4] = "4/5 번 돈으로 첫 가게(집) 강화를 해보세요.",
-	[5] = "5/5 옆 가게(plot_2) 보관함·창고에 다가가 약탈을 체험해보세요!",
+	[5] = "5/5 레벨 2 이상인 옆 가게를 방문해 레시피나 재료를 조사하세요.",
 }
 
 function HUD.new(rootGui: ScreenGui, store: any, net: any)
@@ -69,6 +70,7 @@ function HUD:_build()
 	self._onboardingBanner.TextColor3 = Theme.Colors.TextMain
 	self._onboardingBanner.Font = Enum.Font.GothamBold
 	self._onboardingBanner.TextSize = 13
+	self._onboardingBanner.TextWrapped = true
 	self._onboardingBanner.Text = ONBOARDING_TEXT[1]
 	self._onboardingBanner.Parent = self._rootGui
 	Theme.corner(self._onboardingBanner, 6)
@@ -86,11 +88,14 @@ function HUD:_build()
 
 	local raidBox = Instance.new("Frame")
 	raidBox.Visible = false
-	raidBox.Size = UDim2.new(0, 340, 0, 96)
+	raidBox.Size = UDim2.new(0.94, 0, 0, 96)
 	raidBox.AnchorPoint = Vector2.new(0.5, 1)
 	raidBox.Position = UDim2.new(0.5, 0, 1, -78)
 	raidBox.BackgroundColor3 = Theme.Colors.BgDark
 	raidBox.Parent = self._rootGui
+	local raidSize = Instance.new("UISizeConstraint")
+	raidSize.MaxSize = Vector2.new(360, 96)
+	raidSize.Parent = raidBox
 	Theme.corner(raidBox, 10)
 	Theme.padding(raidBox, 10)
 	self._raidBox = raidBox
@@ -126,10 +131,14 @@ function HUD:_build()
 
 	local toastContainer = Instance.new("Frame")
 	toastContainer.BackgroundTransparency = 1
-	toastContainer.Size = UDim2.new(0, 340, 0, 160)
+	toastContainer.Size = UDim2.new(0.94, 0, 0, 160)
 	toastContainer.AnchorPoint = Vector2.new(1, 0)
 	toastContainer.Position = UDim2.new(1, -10, 0, 128)
 	toastContainer.Parent = self._rootGui
+	toastContainer.ZIndex = 30
+	local toastSize = Instance.new("UISizeConstraint")
+	toastSize.MaxSize = Vector2.new(360, 160)
+	toastSize.Parent = toastContainer
 	Theme.listLayout(toastContainer, 6)
 	self._toastContainer = toastContainer
 
@@ -233,9 +242,9 @@ function HUD:_refreshHud()
 	local detail = ""
 	if ops.status == "producing" and typeof(ops.batchEndsAt) == "number" then
 		local remain = math.max(0, ops.batchEndsAt - self._store:getServerTimeNow())
-		detail = string.format(" %s (남은 %.1f초)", ops.activeRecipeId or "", remain)
+		detail = string.format(" %s ×%d · %.1f초", Labels.name("recipe." .. (ops.activeRecipeId or "")), ops.batchQuantity or 1, remain)
 	elseif ops.status == "materialsNeeded" then
-		detail = string.format(" 부족 재료: %s", ops.blockingMaterialId or "확인 필요")
+		detail = string.format(" 부족 재료: %s", Labels.name(ops.blockingMaterialId))
 	elseif ops.status == "stockFull" then
 		detail = " 진열대 재고 가득 (판매 진행 중)"
 	end
@@ -313,6 +322,7 @@ function HUD:_refreshToasts()
 		lbl.TextSize = 13
 		lbl.TextWrapped = true
 		lbl.Text = t.message
+		lbl.ZIndex = 31
 		lbl.Parent = self._toastContainer
 		Theme.corner(lbl, 6)
 	end

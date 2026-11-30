@@ -635,6 +635,25 @@ function Raids.upgradePrice(def, level: number): number
 	return math.floor(def.priceBase * def.priceGrowth ^ level)
 end
 
+function Raids.upgradeMastery(G, player, payload)
+	local materialId = payload.materialId
+	if not G.ctx.economy.getMaterial(materialId) then return false, nil, "BAD_REQUEST" end
+	local ok, result = G.ctx.data.mutate(player.UserId, function(draft)
+		local growth = Util.ensureGrowth(draft)
+		local level = growth.raidMasteryUpgradeById[materialId] or 0
+		local unlocked = RaidMath.masteryLevel(G, growth.raidMasteryById[materialId] or 0)
+		if level >= unlocked then return false, "LEVEL_REQUIRED" end
+		local cost = G.cfg.mastery.upgradeBase * (level + 1)
+		local paid, reason = Util.spend(G, draft, "money", cost, "standard")
+		if not paid then return false, reason end
+		growth.raidMasteryUpgradeById[materialId] = level + 1
+		Quests.bump(G, draft, "upgraded", 1)
+		return true, { materialId = materialId, level = level + 1, paidAmount = cost }
+	end)
+	if not ok then return false, nil, Util.errorCode(result) end
+	return true, result
+end
+
 function Raids.raidUpgrade(G, player, payload)
 	local def = Util.isId(payload.upgradeId) and G.cfg.raidUpgrades[payload.upgradeId] or nil
 	if def == nil then

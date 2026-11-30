@@ -3,6 +3,7 @@
 -- C 소유: 클라이언트 공통 통신 래퍼 (Update 선구독, State.Get, requestId, 중복 방지, 재시도)
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
 
 export type Transport = {
 	fireServer: (action: string, requestId: string, payload: { [string]: any }) -> (),
@@ -33,6 +34,33 @@ local ERROR_LABELS: { [string]: string } = {
 	UNAVAILABLE = "현재 이용할 수 없습니다.",
 	RESTRICTED = "지역 또는 정책 제한으로 이용할 수 없습니다.",
 	INTERNAL = "일시적인 오류가 발생했습니다.",
+	ALREADY_OWNED = "이미 영구 보유 중인 레시피입니다.",
+	ALREADY_RAIDING = "이미 약탈을 진행 중입니다.",
+	ATTACKER_COOLDOWN = "다음 약탈까지 잠시 기다려 주세요.",
+	DEAD = "캐릭터가 다시 등장한 후 시도해 주세요.",
+	DIED = "캐릭터가 쓰러져 약탈이 취소됐습니다.",
+	LEVEL_REQUIRED = "필요 레벨을 먼저 달성해 주세요.",
+	MAX_LEVEL = "최대 레벨에 도달했습니다.",
+	NOT_ENOUGH_EARNED = "플레이로 획득한 잔액이 부족합니다.",
+	OWN_PLOT = "내 가게는 약탈할 수 없습니다.",
+	OWNER_LOADING = "상대 가게가 준비 중입니다.",
+	OWNER_OFFLINE = "접속 중인 가게만 약탈할 수 있습니다.",
+	PAID_RANDOM_RESTRICTED = "현재 계정은 특별 모집을 이용할 수 없습니다.",
+	PLOT_EMPTY = "비어 있는 가게입니다.",
+	PLOT_REASSIGNED = "가게 주인이 바뀌었습니다.",
+	POLICY_PENDING = "특별 모집 이용 가능 여부를 확인 중입니다.",
+	PROTECTED_STOCK = "상대 가게의 남은 재료는 보호됩니다.",
+	PROTECTED = "초보 보호 중인 플레이어입니다.",
+	QUOTE_CHANGED = "조건이 바뀌었습니다. 최신 견적을 확인해 주세요.",
+	ROLL_FAILED = "약탈에 실패했습니다.",
+	TARGET_BUSY = "다른 플레이어가 이 가게에서 약탈 중입니다.",
+	TARGET_GONE = "대상이 사라졌습니다.",
+	TARGET_UNAVAILABLE = "지금은 이 항목을 가져갈 수 없습니다.",
+	TOO_FAR = "보관함이나 창고에 더 가까이 다가가세요.",
+	TRANSFER_PENDING = "재료 이체를 확인 중입니다.",
+	VICTIM_COOLDOWN = "이 가게는 잠시 약탈로부터 보호됩니다.",
+	VICTIM_HIT_CAP = "이 가게의 약탈 보호 한도가 적용됐습니다.",
+	VICTIM_LEFT = "가게 주인이 나갔습니다.",
 }
 
 local NetClient = {}
@@ -42,7 +70,6 @@ function NetClient.new(store: any, customTransport: Transport?)
 	local self = setmetatable({}, NetClient)
 	self._store = store
 	self._transport = customTransport :: Transport?
-	self._reqSeq = 0
 	self._inflightByRequestId = {} :: { [string]: {
 		action: string,
 		dedupKey: string,
@@ -66,9 +93,8 @@ function NetClient:onSaleFx(handler: (any) -> ())
 	table.insert(self._saleFxHandlers, handler)
 end
 
-function NetClient:_newRequestId(action: string): string
-	self._reqSeq += 1
-	return string.format("c_%d_%d_%s", self._reqSeq, math.floor(os.clock() * 1000), action)
+function NetClient:_newRequestId(): string
+	return HttpService:GenerateGUID(false)
 end
 
 function NetClient:_createRobloxTransport(): Transport
@@ -143,7 +169,7 @@ function NetClient:request(
 		return nil
 	end
 
-	local requestId = self:_newRequestId(action)
+	local requestId = self:_newRequestId()
 	self._inflightKeyToReqId[key] = requestId
 	self._inflightByRequestId[requestId] = {
 		action = action,
@@ -153,7 +179,18 @@ function NetClient:request(
 	self._store:setPending(key, true)
 
 	local body = if typeof(payload) == "table" then payload else {}
-	(self._transport :: Transport).fireServer(action, requestId, body)
+	local function send()
+		(self._transport :: Transport).fireServer(action, requestId, body)
+	end
+	send()
+	task.delay(4, function()
+		if self._inflightByRequestId[requestId] then send() end
+	end)
+	task.delay(12, function()
+		if self._inflightByRequestId[requestId] then
+			self:_handleUpdate("Result", { requestId = requestId, action = action, ok = false, errorCode = "NOT_READY" })
+		end
+	end)
 	return requestId
 end
 
@@ -174,7 +211,7 @@ function NetClient:_handleUpdate(topic: string, data: any)
 				self._store:setConnectionStatus("protocol_mismatch")
 			end
 			if result.action ~= "State.Get" then
-				self._store:pushToast("error", NetClient.getErrorLabel(result.errorCode))
+				self._store:pushToast("error", NetClient.getErrorLabel((result.data and result.data.reasonCode) or result.errorCode))
 			end
 		end
 

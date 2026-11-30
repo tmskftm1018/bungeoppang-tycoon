@@ -31,7 +31,7 @@ test("register exposes all B actions and ctx.growth functions", function()
 	} do
 		H.truthy(t.ctx._actions[name], "action " .. name)
 	end
-	H.eq(H.countKeys(t.ctx._actions), 15, "action count")
+	H.eq(H.countKeys(t.ctx._actions), 18, "action count")
 	H.truthy(t.ctx.growth.getWorkerScore and t.ctx.growth.awardWorker and t.ctx.growth.getEffects, "ctx.growth")
 	H.truthy(t.ctx._catalogs.growth, "catalog provider")
 end)
@@ -149,7 +149,7 @@ test("special recruit allowed → diamonds charged, rare+ result", function()
 	H.eq(pool.available, true)
 	t.env.randoms = { 0.999 }
 	local data = H.ok(H.call(t, p, "Worker.Recruit", { poolId = "special", quoteId = pool.quoteId }))
-	H.eq(data.rarityId, "mythic")
+	H.eq(data.rarityId, "hidden")
 	H.eq(H.profile(t, 1).wallet.diamonds, 950)
 end)
 
@@ -260,6 +260,28 @@ test("bad payloads rejected", function()
 	H.err(H.call(t, p, "Worker.Recruit", { poolId = "nope", quoteId = "x" }), "BAD_REQUEST")
 	H.err(H.call(t, p, "Worker.Equip", { workerUid = 5, slotId = "worker_1" }), "BAD_REQUEST")
 	H.err(table.pack(t.ctx._actions["Worker.Fuse"](p, "notatable", "r")), "BAD_REQUEST")
+end)
+
+test("special training enhances only equipped workers and extra slots charge the contract price", function()
+	local t = H.setup()
+	local p = t.ctx.addPlayer(1)
+	local draft = H.profile(t, 1)
+	giveWorker(t, 1, "cook", "cook_common", 3)
+	local before = t.ctx.growth.getEffects(draft, nil).productionMultiplier
+	H.eq(before, 1)
+	H.ok(H.call(t, p, "Worker.UpgradeAbility", { workerUid = "cook" }))
+	draft = H.profile(t, 1)
+	H.eq(draft.growth.workersByUid.cook.abilityLevel, 1)
+	H.eq(draft.wallet.money, 99850)
+	H.ok(H.call(t, p, "Worker.Equip", { workerUid = "cook", slotId = t.ctx.limits.workerSlotIds[1] }))
+	H.truthy(t.ctx.growth.getEffects(H.profile(t, 1), nil).productionMultiplier > 1.06)
+	t.ctx.economy.getWorkerSlotPrice = function(profile)
+		return if (profile.growth.extraWorkerSlots or 0) < 1 then 700 else nil
+	end
+	H.ok(H.call(t, p, "Worker.BuySlot", {}))
+	H.eq(H.profile(t, 1).growth.extraWorkerSlots, 1)
+	H.eq(H.profile(t, 1).wallet.money, 99150)
+	H.err(H.call(t, p, "Worker.BuySlot", {}), "MAX_LEVEL")
 end)
 
 return tests

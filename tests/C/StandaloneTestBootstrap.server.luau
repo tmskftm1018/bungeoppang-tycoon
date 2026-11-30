@@ -778,7 +778,8 @@ end)
 WorldService.start(ctx)
 
 -- 10. Action 라우터 연결
-(actionRemote :: RemoteEvent).OnServerEvent:Connect(function(player: Player, action: any, requestId: any, payload: any)
+local requestRemote = actionRemote :: RemoteEvent
+requestRemote.OnServerEvent:Connect(function(player: Player, action: any, requestId: any, payload: any)
 	if typeof(action) ~= "string" or typeof(requestId) ~= "string" then
 		return
 	end

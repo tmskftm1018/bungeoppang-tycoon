@@ -113,6 +113,23 @@ return function()
 
 	local eff = ctx.world.getBalloonEffects(profiles[102])
 	assert(eff.arrivalMultiplier > 1 and eff.saleMultiplier > 1, "효과 계산 확인")
+	assert(actions["Balloon.Equip"](fakeP2, { balloonId = "basic_bungeoppang", slotId = "balloon_2" }, "r5") == true)
+	assert(profiles[102].world.balloonEquippedBySlot.balloon_1 == nil, "슬롯 이동은 앞 슬롯을 해제")
+	assert(profiles[102].world.balloonEquippedBySlot.balloon_2 == "basic_bungeoppang", "슬롯 2에 배치")
+	assert(actions["Cosmetic.Buy"](fakeP2, { cosmeticId = "machine_copper" }, "r6") == true)
+	assert(actions["Cosmetic.Apply"](fakeP2, { cosmeticId = "machine_copper", targetId = "machine" }, "r7") == true)
+	profiles[102].growth = {
+		workersByUid = { cook = { workerId = "cook_common", rarityId = "common", level = 1 } },
+		equippedBySlot = { worker_1 = "cook" },
+	}
+	assert(actions["Cosmetic.Buy"](fakeP2, { cosmeticId = "worker_apron" }, "r8") == true)
+	assert(actions["Cosmetic.Apply"](fakeP2, { cosmeticId = "worker_apron", targetId = "cook" }, "r9") == true)
+	local publicPlot
+	for _, plot in broadcasts[#broadcasts].data.plots do
+		if plot.ownerUserId == 102 then publicPlot = plot end
+	end
+	assert(publicPlot and publicPlot.machineSkinId == "machine_copper", "기계 스킨이 공개 세계에 반영")
+	assert(publicPlot.workers[1].skinId == "worker_apron", "알바생 스킨이 공개 세계에 반영")
 	assert(#eventsLog > 0 and #broadcasts > 0, "이벤트/브로드캐스트 확인")
 	print("[PASS] WorldService.spec.luau 모든 검증 통과!")
 end

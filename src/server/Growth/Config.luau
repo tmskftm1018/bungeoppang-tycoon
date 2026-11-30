@@ -3,7 +3,7 @@
 local Config = {}
 
 -- 견적 지문에 포함된다. 수치를 바꾸면 올려서 예전 quoteId를 무효화한다.
-Config.version = "growth-cfg-1"
+Config.version = "growth-cfg-2"
 
 Config.topics = {
 	raidProgress = "RaidProgress",
@@ -47,6 +47,7 @@ end
 
 -- 레벨당 효과 증가율: power * (1 + levelBonus * (level - 1))
 Config.levelBonusPerLevel = 0.1
+Config.ability = { maxLevel = 5, minimumWorkerLevel = 3, bonusPerLevel = 0.15 }
 
 -- 역할별 "power 1"당 효과
 Config.roleEffects = {
@@ -101,7 +102,7 @@ Config.recruitPools = {
 		-- 다이아는 유료 구매 가능 → 유료 확률형 아이템. PolicyService 확인 필수.
 		paidRandom = true,
 		minLevel = 1,
-		rarityChances = { rare = 0.50, epic = 0.35, legendary = 0.12, mythic = 0.03 },
+		rarityChances = { rare = 0.50, epic = 0.35, legendary = 0.12, mythic = 0.028, hidden = 0.002 },
 	},
 }
 Config.recruitPoolOrder = { "normal", "special" }
@@ -110,6 +111,7 @@ Config.recruitPoolOrder = { "normal", "special" }
 Config.fuse = {
 	count = 3,
 	nextRarity = { common = "rare", rare = "epic", epic = "legendary", legendary = "mythic" },
+	costByRarity = { common = 150, rare = 400, epic = 1200, legendary = 3500 },
 }
 
 ---------------------------------------------------------------------------
@@ -131,7 +133,7 @@ Config.securityLevels = {
 Config.raid = {
 	maxStartDistance = 14, -- 시작 시 anchor와의 최대 거리(스터드)
 	leashDistance = 20, -- 진행 중 이탈 판정 거리
-	protectedBelowLevel = 1, -- 이 레벨 미만 가게는 약탈 불가(초보 보호). 통합 테스트 중 1=꺼짐, 출시 전 조정
+	protectedBelowLevel = 2, -- 레벨 1 가게는 약탈 대상에서 보호
 	attackerCooldown = 30, -- 약탈 종료 후 공격자 대기(초, Unix 저장)
 	victimCooldown = 45, -- 같은 피해자 재피격 대기(초, 세션 메모리)
 	victimHitCap = 5, -- 창 안에서 한 가게가 맞을 수 있는 최대 성공 횟수
@@ -229,7 +231,10 @@ Config.raidSlots = { tool = true, gloves = true }
 Config.raidUnequipItemId = "none"
 
 -- 재료별 숙련도: 성공 횟수 임계값을 넘을 때마다 perLevel 단축
-Config.mastery = { thresholds = { 3, 10, 25, 50, 100 }, perLevel = 0.03 }
+Config.mastery = {
+	thresholds = { 3, 10, 25, 50, 100 }, perLevel = 0.03,
+	upgradeBase = 450, upgradePerLevel = 0.01,
+}
 
 -- 집중 수집 스킬 지속/재사용(단축률은 raidUpgrades.focus_collect 레벨)
 Config.skill = { id = "focus_collect", labelKey = "raid.skill.focus_collect", duration = 60, cooldown = 300 }
@@ -241,7 +246,7 @@ Config.luck = {
 	maxLevel = 20,
 	costBase = 1000,
 	costGrowth = 1.6,
-	chanceStart = 0.90,
+	chanceStart = 0.72,
 	chanceStep = 0.04,
 	chanceMin = 0.10,
 	perLevel = {
@@ -272,9 +277,16 @@ Config.questEventMetrics = {
 }
 
 Config.quests = {
+	{ id = "growth_first_sale", kind = "growth", metric = "sold", target = 1, reward = { kind = "xp", amount = 12 } },
+	{ id = "milestone_level_2", kind = "milestone", metric = "playerLevel", target = 2, reward = { kind = "worker", workerId = "cook_common" } },
+	{ id = "milestone_level_5", kind = "milestone", metric = "playerLevel", target = 5, reward = { kind = "protectionTicket", amount = 1 } },
+	{ id = "milestone_franchise_4", kind = "milestone", metric = "franchises", target = 4, reward = { kind = "worker", workerId = "business_legendary" } },
+	{ id = "milestone_franchise_7", kind = "milestone", metric = "franchises", target = 7, reward = { kind = "worker", workerId = "business_hidden" } },
+	{ id = "event_weekly_market", kind = "event", metric = "sold", target = 150, reward = { kind = "worker", workerId = "seller_rare" } },
+	{ id = "event_weekly_collect", kind = "event", metric = "raided", target = 8, reward = { kind = "diamonds", amount = 15 } },
 	{ id = "daily_sell_100", kind = "daily", metric = "sold", target = 100, reward = { kind = "money", amount = 500 } },
 	{ id = "daily_produce_50", kind = "daily", metric = "produced", target = 50, reward = { kind = "money", amount = 300 } },
-	{ id = "daily_raid_1", kind = "daily", metric = "raided", target = 1, reward = { kind = "money", amount = 400 } },
+	{ id = "daily_raid_1", kind = "daily", metric = "raided", target = 1, reward = { kind = "protectionTicket", amount = 1 } },
 	{ id = "daily_recruit_1", kind = "daily", metric = "recruited", target = 1, reward = { kind = "money", amount = 300 } },
 	{ id = "daily_upgrade_1", kind = "daily", metric = "upgraded", target = 1, reward = { kind = "money", amount = 300 } },
 	{ id = "growth_upgrade_5", kind = "growth", metric = "upgraded", target = 5, reward = { kind = "diamonds", amount = 10 } },

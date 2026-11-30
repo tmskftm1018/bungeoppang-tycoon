@@ -39,7 +39,7 @@ function Rankings.new(options)
 		end
 		local now = options.clock()
 		local existing = cached[id]
-		if existing and now - existing.at < 30 then
+		if options.ordered and existing and now - existing.at < 30 then
 			return true, existing.data
 		end
 		local entries = {}

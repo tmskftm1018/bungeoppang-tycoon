@@ -52,7 +52,7 @@ test("protocol owners and persistence version", function()
 	equal(Contract.contractVersion, 2)
 	equal(Contract.schemaVersion, 1)
 	equal(counts.A, 11)
-	equal(counts.B, 15)
+	equal(counts.B, 18)
 	equal(counts.C, 6)
 end)
 
@@ -334,6 +334,74 @@ test("journal recovers between victim debit and recipient credit", function()
 	equal(restarted.read(1).inventory.materialsById.flour, 4)
 	equal(restarted.read(2).inventory.materialsById.flour, 8)
 	equal(Operations.reservedIncoming(restarted.read(2), "flour"), 0)
+end)
+
+test("house production lines reserve batch materials and preserve sale totals", function()
+	local profile = Profile.migrate(nil, 1)
+	profile.progression.houseLevel = 3
+	local ok, step = Operations.advanceProduction(Catalog, profile, 0, 1, growth)
+	assert(ok)
+	equal(step.step, "started")
+	equal(profile.internal.batch.quantity, 2)
+	equal(profile.inventory.materialsById.flour, 4)
+	ok, step = Operations.advanceProduction(Catalog, profile, 10, 11, growth)
+	assert(ok)
+	equal(step.quantity, 2)
+	equal(profile.inventory.stockByRecipeId.red_bean, 2)
+	equal(profile.stats.produced, 2)
+	assert(Operations.sell(Catalog, profile, "red_bean", growth, balloons, highRolls))
+	equal(profile.stats.totalSold, 1)
+end)
+
+test("recipe material efficiencies accumulate between one-item batches", function()
+	local profile = Profile.migrate(nil, 1)
+	profile.recipes.permanentById.red_bean.level = 6
+	profile.inventory.materialsById.flour = 10
+	profile.inventory.materialsById.red_bean_paste = 10
+	for index = 1, 8 do
+		assert(Operations.advanceProduction(Catalog, profile, 0, index, growth))
+		assert(Operations.advanceProduction(Catalog, profile, 10, index, growth))
+	end
+	equal(profile.inventory.materialsById.flour, 3)
+	equal(profile.inventory.materialsById.red_bean_paste, 3)
+	equal(profile.stats.produced, 8)
+end)
+
+test("protection bought with gameplay diamonds excludes paid diamonds", function()
+	local rig = setup()
+	local profiles = rig.profiles()
+	assert(profiles.load(1))
+	assert(profiles.mutate(1, function(draft)
+		draft.wallet.diamonds, draft.commerce.paidLinkedDiamonds = 15, 10
+		return true
+	end))
+	local handlers = setupActions(rig, profiles, 0)
+	equal(handlers["Franchise.BuyProtection"]({ UserId = 1 }, { currency = "diamonds", quantity = 1 }), false)
+	assert(profiles.mutate(1, function(draft) draft.wallet.diamonds += 5 return true end))
+	assert(handlers["Franchise.BuyProtection"]({ UserId = 1 }, { currency = "diamonds", quantity = 1 }))
+	local saved = profiles.read(1)
+	equal(saved.wallet.diamonds, 10)
+	equal(saved.commerce.paidLinkedDiamonds, 10)
+	equal(saved.franchise.protectionTickets, 1)
+end)
+
+test("paid protection catalog and receipt use the configured approval and separate bucket", function()
+	local deployment = { gamePassIds = {}, developerProductIds = { protection_ticket_pack = 17 } }
+	local draft = Profile.migrate(nil, 1)
+	local blocked = Commerce.new(Catalog, deployment, true, false)
+	equal(blocked.applyReceipt(draft, "r", 17), false)
+	local commerce = Commerce.new(Catalog, deployment, true, true)
+	local function available(canUse)
+		for _, row in ipairs(commerce.catalog(canUse).products) do
+			if row.id == "protection_ticket_pack" then return row.available end
+		end
+	end
+	equal(available(false), false)
+	equal(available(true), true)
+	assert(commerce.applyReceipt(draft, "r", 17))
+	assert(commerce.applyReceipt(draft, "r", 17))
+	equal(draft.franchise.protectionTickets, 3)
+	equal(draft.franchise.paidProtectionTickets, 3)
 end)
 
 test("leaderboards order all six local boards", function()

@@ -11,7 +11,7 @@ test("luck preview → upgrade success raises level, charges earnedOnly cost", f
 	local preview = H.ok(H.call(t, p, "Luck.Preview", {}))
 	H.eq(preview.nextLevel, 1)
 	H.eq(preview.cost, 1000)
-	H.near(preview.chance, 0.9)
+	H.near(preview.chance, t.G.cfg.luck.chanceStart)
 	H.eq(preview.canAttempt, true)
 	H.truthy(preview.effectsAfter and preview.effectsAfter.saleBonusChance > 0, "effectsAfter")
 	t.env.randoms = { 0.1 }
@@ -166,6 +166,19 @@ test("events for offline / unknown users are ignored", function()
 	t.ctx.publish("SalesCommitted", { userId = 99, quantity = 5 })
 	t.ctx.flush()
 	H.eq(t.ctx._profiles[99], nil)
+end)
+
+test("weekly events reset and player level milestones are one-time", function()
+	local t = H.setup()
+	local p = t.ctx.addPlayer(1)
+	local milestone = H.ok(H.call(t, p, "Quest.Claim", { questId = "milestone_level_2" }))
+	H.eq(milestone.reward.workerId, "cook_common")
+	t.ctx.publish("SalesCommitted", { eventId = "weekly_first", userId = 1, quantity = 150 })
+	t.ctx.flush()
+	H.ok(H.call(t, p, "Quest.Claim", { questId = "event_weekly_market" }))
+	t.env.advance(604800)
+	H.err(H.call(t, p, "Quest.Claim", { questId = "event_weekly_market" }), "NOT_ENOUGH")
+	H.err(H.call(t, p, "Quest.Claim", { questId = "milestone_level_2" }), "CONFLICT")
 end)
 
 return tests

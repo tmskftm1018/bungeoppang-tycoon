@@ -53,6 +53,9 @@ function Service.register(ctx)
 	ctx.growth.getEffects = function(profile, recipeIdOrNil)
 		return Effects.get(G, profile, recipeIdOrNil)
 	end
+	ctx.growth.canUsePaidRandom = function(player)
+		return Policy.ensure(G, player) == "allowed"
+	end
 	-- A의 퇴장 정리에서 동기 호출 가능(멱등). ProfileClosing 구독과 같은 처리.
 	ctx.growth.onProfileClosing = function(userId)
 		Service._onClosing(userId)
@@ -67,12 +70,15 @@ function Service.register(ctx)
 		["Worker.Equip"] = Workers.equip,
 		["Worker.Unequip"] = Workers.unequip,
 		["Worker.Upgrade"] = Workers.upgrade,
+		["Worker.UpgradeAbility"] = Workers.upgradeAbility,
+		["Worker.BuySlot"] = Workers.buySlot,
 		["Worker.Fuse"] = Workers.fuse,
 		["Security.Upgrade"] = Raids.securityUpgrade,
 		["Raid.Inspect"] = Raids.inspect,
 		["Raid.Start"] = Raids.start,
 		["Raid.Cancel"] = Raids.cancel,
 		["Raid.Upgrade"] = Raids.raidUpgrade,
+		["Raid.UpgradeMastery"] = Raids.upgradeMastery,
 		["Raid.Equip"] = Raids.equip,
 		["Raid.ActivateSkill"] = Raids.activateSkill,
 		["Luck.Preview"] = Luck.preview,

@@ -6,7 +6,7 @@ local Loader = {}
 
 local sourceCache = {}
 
-function Loader.new(rootDir: string)
+function Loader.new(rootDir: string, globals: {[string]: any}?)
 	local cache = {}
 	local refs = {}
 	local folder
@@ -35,12 +35,12 @@ function Loader.new(rootDir: string)
 					source = fs.readFile(path)
 					sourceCache[path] = source
 				end
+				local environment = table.clone(globals or {})
+				environment.script = { Name = target.Name, Parent = folder }
+				environment.require = req
 				local chunk = luau.load(source, {
 					debugName = path,
-					environment = {
-						script = { Name = target.Name, Parent = folder },
-						require = req,
-					},
+					environment = environment,
 				})
 				cache[path] = chunk()
 			end

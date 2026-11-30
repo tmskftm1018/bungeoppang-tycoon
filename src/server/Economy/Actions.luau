@@ -120,21 +120,29 @@ function Actions.register(ctx, options)
 		end)
 	end)
 
-	local function franchiseOffer(profile)
+	local function canUsePaidProtection(player)
+		return options.canUsePaidProtection ~= nil and options.canUsePaidProtection(player)
+	end
+
+	local function franchiseOffer(profile, allowPaid)
 		local level = profile.franchise.openedCount + 1
 		local row = catalog.franchises[level]
+		local earnedTickets = profile.franchise.protectionTickets - (profile.franchise.paidProtectionTickets or 0)
 		local result = {
-			nextLevel = level, cost = 0, chance = 0, protectionAvailable = profile.franchise.protectionTickets > 0,
+			nextLevel = level, cost = 0, chance = 0, protectionAvailable = earnedTickets > 0
+				or (allowPaid and profile.franchise.protectionTickets > 0),
+			usesPaidProtection = earnedTickets == 0 and allowPaid and profile.franchise.protectionTickets > 0,
 			canAttempt = false, reasonCode = "FORBIDDEN",
 		}
 		if not row then
 			return result
 		end
-		local slots = 0
+		local slots, workerLevels = 0, 0
 		for _, slotId in ipairs(catalog.limits(profile).workerSlotIds) do
 			local workerUid = profile.growth.equippedBySlot[slotId]
 			if workerUid and profile.growth.workersByUid[workerUid] then
 				slots += 1
+				workerLevels += math.max(0, (profile.growth.workersByUid[workerUid].level or 1) - 1)
 			end
 		end
 		local progress = profile.progression
@@ -143,8 +151,10 @@ function Actions.register(ctx, options)
 		local chance = row.chance + (progress.houseLevel - row.house) * 0.01 + math.max(0, progress.level - row.level) * 0.002
 		chance += if owned then (owned.level - 1) * 0.005 else 0
 		chance += math.clamp(effects.franchiseChanceBonus or 0, 0, 0.15)
+		chance += math.min(0.04, workerLevels * 0.001)
 		result.cost = row.cost
 		result.chance = math.clamp(chance, 0.05, 0.97)
+		result.incomePercent = level * 12
 		result.requirements = { houseLevel = row.house, level = row.level, recipeId = row.recipeId, workers = row.workers }
 		if progress.houseLevel >= row.house and progress.level >= row.level and owned and slots >= row.workers then
 			if profile.wallet.money - profile.commerce.paidLinkedMoney >= row.cost then
@@ -163,7 +173,7 @@ function Actions.register(ctx, options)
 		if not profile then
 			return false, nil, "NOT_READY"
 		end
-		local offer = franchiseOffer(profile)
+		local offer = franchiseOffer(profile, canUsePaidProtection(player))
 		local quoteId = options.guid()
 		offer.quoteId = quoteId
 		quotes[userId] = { id = quoteId, offer = offer, expiresAt = options.now() + 60 }
@@ -200,11 +210,13 @@ function Actions.register(ctx, options)
 			return false, nil, "CONFLICT"
 		end
 		local roll = options.random()
+		local allowPaid = canUsePaidProtection(player)
 		local ok, entry = profiles.durable(userId, function(draft)
-			local current = franchiseOffer(draft)
+			local current = franchiseOffer(draft, allowPaid)
 			local old = quote.offer
 			if current.nextLevel ~= old.nextLevel or current.cost ~= old.cost or current.chance ~= old.chance
 				or current.protectionAvailable ~= old.protectionAvailable or current.canAttempt ~= old.canAttempt
+				or current.usesPaidProtection ~= old.usesPaidProtection
 				or current.reasonCode ~= old.reasonCode
 			then
 				return false, "CONFLICT"
@@ -221,8 +233,16 @@ function Actions.register(ctx, options)
 			local refund = 0
 			if success then
 				draft.franchise.openedCount = current.nextLevel
+				local title = catalog.franchiseTitles[current.nextLevel]
+				if title then
+					draft.franchise.title = title
+				end
+				if current.nextLevel == 4 then
+					draft.world.cosmetics.ownedById.franchise_headquarters = true
+				end
 			elseif consumesTicket then
 				draft.franchise.protectionTickets -= 1
+				if current.usesPaidProtection then draft.franchise.paidProtectionTickets -= 1 end
 				refund = current.cost
 				draft.wallet.money += refund
 			end
@@ -248,12 +268,10 @@ function Actions.register(ctx, options)
 	end)
 
 	register("Franchise.BuyProtection", function(player, payload)
-		if payload.currency ~= "money" then
-			return false, nil, "RESTRICTED"
-		end
 		return wrap(profiles.mutate(player.UserId, function(draft)
-			local cost = catalog.protectionMoneyPrice * payload.quantity
-			local paid, reason = operations.spendMoney(draft, cost, "earnedOnly")
+			local spend = if payload.currency == "diamonds" then operations.spendDiamonds else operations.spendMoney
+			local price = if payload.currency == "diamonds" then catalog.protectionDiamondPrice else catalog.protectionMoneyPrice
+			local paid, reason = spend(draft, price * payload.quantity, "earnedOnly")
 			if not paid then
 				return false, reason
 			end
@@ -266,8 +284,8 @@ function Actions.register(ctx, options)
 		return wrap(options.rankings.get(payload.boardId))
 	end)
 
-	register("Commerce.GetCatalog", function()
-		return true, options.commerce.catalog()
+	register("Commerce.GetCatalog", function(player)
+		return true, options.commerce.catalog(canUsePaidProtection(player))
 	end)
 
 	return {

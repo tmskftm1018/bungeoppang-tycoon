@@ -489,4 +489,16 @@ test("ProfileClosing of attacker cancels raid; catalog never leaks victim data",
 	H.eq(t.G.raids.byVictim[2], nil)
 end)
 
+test("paid material mastery requires material-specific progress", function()
+	local t = H.setup()
+	local p = t.ctx.addPlayer(1)
+	H.err(H.call(t, p, "Raid.UpgradeMastery", { materialId = "flour" }), "LEVEL_REQUIRED")
+	H.profile(t, 1).growth = { raidMasteryById = { flour = 3 } }
+	local out = H.ok(H.call(t, p, "Raid.UpgradeMastery", { materialId = "flour" }))
+	H.eq(out.level, 1)
+	H.eq(H.profile(t, 1).wallet.money, 99550)
+	H.eq(H.profile(t, 1).growth.raidMasteryUpgradeById.flour, 1)
+	H.err(H.call(t, p, "Raid.UpgradeMastery", { materialId = "flour" }), "LEVEL_REQUIRED")
+end)
+
 return tests

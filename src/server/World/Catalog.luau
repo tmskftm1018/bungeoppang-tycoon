@@ -31,10 +31,13 @@ export type BalloonSlotDef = {
 export type CosmeticDef = {
 	id: string,
 	labelKey: string,
-	targetType: "shop" | "balloon",
+	targetType: "shop" | "balloon" | "machine" | "worker",
 	price: Price,
 	minHouseLevel: number,
 	assetKey: string,
+	entitlement: string?,
+	franchiseCount: number?,
+	premium: boolean?,
 }
 
 local Catalog = {}
@@ -125,6 +128,14 @@ Catalog.BALLOONS = {
 
 -- 외형 스킨은 광고 수치와 완전히 독립적으로 적용됨
 Catalog.COSMETICS = {
+	{ id = "machine_copper", labelKey = "구리 붕어빵 틀", targetType = "machine", price = { currency = "money", amount = 850 }, minHouseLevel = 1, assetKey = "Skin_Machine_Copper" },
+	{ id = "worker_apron", labelKey = "시장 앞치마", targetType = "worker", price = { currency = "money", amount = 600 }, minHouseLevel = 1, assetKey = "Skin_Worker_Apron" },
+	{ id = "vip_market", labelKey = "VIP 황금 가게", targetType = "shop", price = { currency = "money", amount = 0 }, minHouseLevel = 1, assetKey = "Skin_Shop_Vip", entitlement = "vip" },
+	{ id = "franchise_headquarters", labelKey = "가맹점 본사 외관", targetType = "shop", price = { currency = "money", amount = 0 }, minHouseLevel = 1, assetKey = "Skin_Shop_HQ", franchiseCount = 4 },
+	{ id = "shop_skin_winter", labelKey = "눈꽃 가게", targetType = "shop", price = { currency = "money", amount = 0 }, minHouseLevel = 1, assetKey = "Skin_Shop_Winter", premium = true },
+	{ id = "machine_skin_winter", labelKey = "눈꽃 생산 기계", targetType = "machine", price = { currency = "money", amount = 0 }, minHouseLevel = 1, assetKey = "Skin_Machine_Winter", premium = true },
+	{ id = "worker_skin_winter", labelKey = "눈꽃 유니폼", targetType = "worker", price = { currency = "money", amount = 0 }, minHouseLevel = 1, assetKey = "Skin_Worker_Winter", premium = true },
+	{ id = "balloon_skin_winter", labelKey = "눈꽃 풍선", targetType = "balloon", price = { currency = "money", amount = 0 }, minHouseLevel = 1, assetKey = "Skin_Balloon_Winter", premium = true },
 	{
 		id = "shop_classic",
 		labelKey = "클래식 붕어빵 가게",
