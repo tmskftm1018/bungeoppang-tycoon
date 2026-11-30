@@ -1,0 +1,480 @@
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ServerStorage = game:GetService("ServerStorage")
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
+local MarketplaceService = game:GetService("MarketplaceService")
+local DataStoreService = game:GetService("DataStoreService")
+
+local server = script.Parent
+local contract = require(ReplicatedStorage:WaitForChild("TycoonShared"):WaitForChild("Contract"))
+local economy = server:WaitForChild("Economy")
+local Profile = require(economy.Profile)
+local Profiles = require(economy.Profiles)
+local Catalog = require(economy.Catalog)
+local Operations = require(economy.Operations)
+local Commerce = require(economy.Commerce)
+local Transfers = require(economy.Transfers)
+local Rankings = require(economy.Rankings)
+local Stores = require(economy.Stores)
+local Router = require(economy.Router)
+local Actions = require(economy.Actions)
+local deployment = require(economy.Deployment)
+
+local function guid()
+	return HttpService:GenerateGUID(false)
+end
+
+local function log(message)
+	warn("[BungeoppangTycoon] " .. message)
+end
+
+local function container(parent, name, class)
+	local value = parent:FindFirstChild(name)
+	if value then
+		assert(value.ClassName == class, name .. " has the wrong class")
+		return value
+	end
+	value = Instance.new(class)
+	value.Name = name
+	value.Parent = parent
+	return value
+end
+
+local remotes = container(ReplicatedStorage, contract.remotesFolder, "Folder")
+local actionRemote = container(remotes, contract.actionRemote, "RemoteEvent")
+local updateRemote = container(remotes, contract.updateRemote, "RemoteEvent")
+local active, loading, closing = {}, {}, {}
+local dirty, revisions, nextSale = {}, {}, {}
+local subscribers, providers = {}, {}
+local accepting, shuttingDown = false, false
+local random = Random.new()
+
+local function push(player, topic, data)
+	if player.Parent == Players then
+		updateRemote:FireClient(player, topic, data)
+	end
+end
+
+local function subscribe(name, handler)
+	assert(contract.Events[name] and type(handler) == "function", "Invalid event subscription")
+	subscribers[name] = subscribers[name] or {}
+	table.insert(subscribers[name], handler)
+end
+
+local function emit(name, data)
+	for _, handler in ipairs(subscribers[name] or {}) do
+		local called, message = pcall(handler, data)
+		if not called then
+			log("Event " .. name .. " failed: " .. tostring(message))
+		end
+	end
+end
+
+local function publish(name, data)
+	assert(contract.Events[name], "Unknown event " .. tostring(name))
+	task.defer(emit, name, Profile.copy(data))
+end
+
+local function changed(userId)
+	if not active[userId] then
+		return
+	end
+	dirty[userId] = dirty[userId] or (os.clock() + 0.2)
+	publish("ProfileCommitted", { userId = userId, eventId = guid() })
+end
+
+local harnessModule = RunService:IsStudio() and ServerStorage:FindFirstChild("TycoonAStudioHarness")
+local persistent = deployment.persistentPlaceIds[game.PlaceId] == true and not harnessModule
+local stores = if persistent then Stores.roblox(DataStoreService, deployment.storePrefix, task.wait, log) else Stores.memory(Profile.copy)
+local profiles = Profiles.new(Profile, { now = os.time, guid = guid, store = stores.profiles, onChanged = changed })
+local commerce = Commerce.new(Catalog, deployment, persistent and deployment.paidProductPlaceIds[game.PlaceId] == true)
+local transfers = Transfers.new({
+	enabled = not persistent or deployment.materialTransferPlaceIds[game.PlaceId] == true,
+	profiles = profiles, journal = stores.journal, queue = stores.queue, now = os.time, log = log,
+	getMaterial = function(id)
+		return Catalog.materials[id]
+	end,
+	materialSpace = function(profile, id)
+		return Operations.materialSpace(Catalog, profile, id)
+	end,
+})
+
+local names = {}
+local rankings = Rankings.new({
+	ordered = stores.leaderboards, clock = os.clock,
+	nameFor = function(userId)
+		if names[userId] then
+			return names[userId]
+		end
+		local ok, name = pcall(Players.GetNameFromUserIdAsync, Players, userId)
+		if ok then
+			names[userId] = name
+		end
+		return if ok then name else ("#" .. tostring(userId))
+	end,
+})
+
+local ctx = {
+	economy = {
+		getRecipe = function(id) return Catalog.recipes[id] end,
+		getMaterial = function(id) return Catalog.materials[id] end,
+		getLimits = Catalog.limits,
+		spendMoney = Operations.spendMoney,
+	},
+	data = {
+		read = function(id)
+			local visible = profiles.read(id)
+			if visible then
+				visible.internal = nil
+			end
+			return visible
+		end,
+		mutate = function(id, fn)
+			return profiles.mutate(id, function(draft)
+				local internal = draft.internal
+				draft.internal = nil
+				local ok, value = fn(draft)
+				draft.internal = internal
+				return ok, value
+			end)
+		end,
+		transferMaterials = transfers.transfer,
+	},
+	growth = {},
+	world = {},
+	publish = publish,
+	subscribe = subscribe,
+	push = push,
+	broadcast = function(topic, data)
+		assert(topic == contract.Topics.PublicWorld or topic == contract.Topics.SaleFx, "Private topic cannot be broadcast")
+		updateRemote:FireAllClients(topic, data)
+	end,
+}
+
+local function publicQuests(quests)
+	local result = {}
+	for id, quest in pairs(quests) do
+		if type(id) == "string" and id:sub(1, 1) ~= "_" and type(quest) == "table" then
+			local entry = {}
+			for _, field in ipairs({ "progress", "count", "target", "claimed", "completed", "resetAt", "cycleId", "lastClaimAt" }) do
+				local value = quest[field]
+				if type(value) == "number" or type(value) == "boolean" or type(value) == "string" then
+					entry[field] = value
+				end
+			end
+			result[id] = entry
+		end
+	end
+	return result
+end
+
+local function sendSnapshot(player)
+	local userId = player.UserId
+	local profile = profiles.read(userId)
+	if not profile then
+		return
+	end
+	local now = os.time()
+	local operations = Operations.describe(Catalog, profile, now, workspace:GetServerTimeNow(),
+		ctx.growth.getEffects(profile, profile.recipes.selectedId))
+	local catalog = {}
+	for section, provide in pairs(providers) do
+		catalog[section] = provide(profile)
+	end
+	revisions[userId] = (revisions[userId] or 0) + 1
+	profile.growth.questProgress = publicQuests(profile.growth.questProgress)
+	local growth = profile.growth
+	push(player, contract.Topics.Snapshot, {
+		contractVersion = contract.contractVersion, revision = revisions[userId], serverNow = now, catalog = catalog,
+		self = {
+			wallet = profile.wallet, progression = profile.progression, recipes = profile.recipes, inventory = profile.inventory,
+			franchise = profile.franchise, commerce = { entitlements = profile.commerce.entitlements }, world = profile.world,
+			growth = {
+				securityLevel = growth.securityLevel, workersByUid = growth.workersByUid, equippedBySlot = growth.equippedBySlot,
+				discoveredWorkerIds = growth.discoveredWorkerIds, luckLevel = growth.luckLevel, raidUpgrades = growth.raidUpgrades,
+				raidEquippedBySlot = growth.raidEquippedBySlot, questProgress = growth.questProgress,
+			},
+			operations = operations,
+		},
+	})
+end
+
+local router = Router.new(contract, {
+	clock = os.clock, send = push, log = log,
+	isReady = function(player)
+		return accepting and active[player.UserId] == player and profiles.isReady(player.UserId)
+	end,
+})
+actionRemote.OnServerEvent:Connect(router.dispatch)
+
+local function context(owner, section)
+	local env = table.clone(ctx)
+	env.registerAction = function(name, handler)
+		router.register(owner, name, handler)
+	end
+	env.registerCatalog = function(name, provider)
+		assert(section == name and not providers[name] and type(provider) == "function", "Invalid catalog registration")
+		providers[name] = provider
+	end
+	return env
+end
+
+local function findService(folderName)
+	local folder = server:FindFirstChild(folderName)
+	local service = folder and folder:FindFirstChild("Service")
+	return if service and service:IsA("ModuleScript") then require(service) else nil
+end
+
+local harness = if harnessModule then require(harnessModule) else nil
+local growth = if harness then harness.Growth else findService("Growth")
+local world = if harness then harness.World else findService("World")
+local envA, envB, envC = context("A", "economy"), context("B", "growth"), context("C", "world")
+envA.registerCatalog("economy", Catalog.public)
+
+local actions = Actions.register(envA, {
+	catalog = Catalog, operations = Operations, profiles = profiles, now = os.time, guid = guid,
+	random = function() return random:NextNumber() end,
+	sendSnapshot = sendSnapshot, rankings = rankings, commerce = commerce,
+})
+
+if not growth or not world then
+	print("[BungeoppangTycoon] Contract v2 ready. Waiting for Growth/Service and World/Service to open player sessions.")
+	return
+end
+
+growth.register(envB)
+world.register(envC)
+growth.start(envB)
+world.start(envC)
+
+assert(type(ctx.growth.getEffects) == "function" and type(ctx.growth.awardWorker) == "function"
+	and type(ctx.growth.getWorkerScore) == "function", "Growth v2 context is incomplete")
+assert(type(ctx.world.getPlotById) == "function" and type(ctx.world.getPlotForUser) == "function"
+	and type(ctx.world.getBalloonEffects) == "function" and type(ctx.world.sendPublicWorld) == "function", "World v2 context is incomplete")
+
+subscribe("RaidSucceeded", function(data)
+	if type(data.eventId) ~= "string" then
+		return
+	end
+	profiles.mutate(data.userId, function(draft)
+		local seen = draft.internal.raidEvents
+		if seen[data.eventId] then
+			return false, "CONFLICT"
+		end
+		seen[data.eventId] = true
+		draft.stats.raids += 1
+		return true
+	end)
+end)
+
+local function grantPerk(player, perk)
+	profiles.mutate(player.UserId, function(draft)
+		draft.commerce.entitlements[perk] = true
+		return true
+	end)
+end
+
+local function refreshPasses(player)
+	if player.UserId < 1 then
+		return
+	end
+	for id, perk in pairs(commerce.passPerks) do
+		local ok, owns = pcall(MarketplaceService.UserOwnsGamePassAsync, MarketplaceService, player.UserId, id)
+		if ok and owns and player == active[player.UserId] then
+			grantPerk(player, perk)
+		end
+	end
+end
+
+MarketplaceService.PromptGamePassPurchaseFinished:Connect(function(player, passId, purchased)
+	local perk = commerce.passPerks[passId]
+	if purchased and perk and player == active[player.UserId] then
+		grantPerk(player, perk)
+	end
+end)
+
+MarketplaceService.ProcessReceipt = function(receipt)
+	local userId = receipt.PlayerId
+	if not active[userId] or not profiles.isReady(userId) then
+		return Enum.ProductPurchaseDecision.NotProcessedYet
+	end
+	local ok = profiles.durable(userId, function(draft)
+		return commerce.applyReceipt(draft, receipt.PurchaseId, receipt.ProductId)
+	end, false)
+	return if ok then Enum.ProductPurchaseDecision.PurchaseGranted else Enum.ProductPurchaseDecision.NotProcessedYet
+end
+
+local function openPlayer(player)
+	local userId = player.UserId
+	if loading[userId] or active[userId] or shuttingDown then
+		return
+	end
+	loading[userId] = true
+	local ok, reason
+	for attempt = 1, 4 do
+		if player.Parent ~= Players or shuttingDown then
+			break
+		end
+		ok, reason = profiles.load(userId)
+		if ok then
+			break
+		end
+		task.wait(attempt)
+	end
+	loading[userId] = nil
+	if not ok then
+		if reason then
+			log("Profile preparation did not finish for " .. tostring(userId) .. ": " .. reason)
+		end
+		return
+	end
+	if player.Parent ~= Players or shuttingDown then
+		profiles.beginClose(userId)
+		profiles.save(userId, true)
+		return
+	end
+	active[userId] = player
+	names[userId] = player.Name
+	emit("ProfileReady", { userId = userId, eventId = guid() })
+	dirty[userId] = os.clock()
+	task.spawn(refreshPasses, player)
+end
+
+local function closePlayer(player)
+	local userId = player.UserId
+	if active[userId] ~= player or closing[userId] then
+		return
+	end
+	closing[userId] = true
+	profiles.beginClose(userId)
+	active[userId], dirty[userId], revisions[userId], nextSale[userId] = nil, nil, nil, nil
+	router.remove(userId)
+	actions.remove(userId)
+	emit("ProfileClosing", { userId = userId, eventId = guid() })
+	for attempt = 1, 6 do
+		local ok = profiles.save(userId, true)
+		if ok or not profiles.hasSession(userId) then
+			break
+		end
+		task.wait(math.min(3, attempt))
+	end
+	if profiles.hasSession(userId) then
+		log("Profile release is awaiting storage for " .. tostring(userId))
+	end
+	closing[userId] = nil
+end
+
+local function operate(userId, player, elapsed, now)
+	local profile = profiles.read(userId)
+	local plot = ctx.world.getPlotForUser(userId)
+	if not profile or not plot or plot.ownerUserId ~= userId then
+		return
+	end
+	local effects = ctx.growth.getEffects(profile, profile.recipes.selectedId)
+	local moved, step = profiles.mutate(userId, function(draft)
+		return Operations.advanceProduction(Catalog, draft, elapsed, os.time(), effects)
+	end, true)
+	if moved and step.step ~= "running" then
+		changed(userId)
+		if step.step == "completed" then
+			publish("ProductionCommitted", { eventId = guid(), userId = userId, recipeId = step.recipeId, quantity = step.quantity })
+		end
+	end
+
+	if now < (nextSale[userId] or 0) then
+		return
+	end
+	local updated = profiles.read(userId)
+	if not updated then
+		return
+	end
+	local balloon = ctx.world.getBalloonEffects(updated)
+	nextSale[userId] = now + Operations.arrivalSeconds(balloon)
+	local recipeId = Operations.findStock(Catalog, updated)
+	if not recipeId then
+		return
+	end
+	effects = ctx.growth.getEffects(updated, recipeId)
+	local rolls = { customer = random:NextNumber(), bonus = random:NextNumber(), rare = random:NextNumber() }
+	local sold, sale = profiles.mutate(userId, function(draft)
+		return Operations.sell(Catalog, draft, recipeId, effects, balloon, rolls)
+	end)
+	if sold then
+		local saleId = guid()
+		publish("SalesCommitted", {
+			eventId = saleId, userId = userId, recipeId = sale.recipeId, quantity = sale.quantity,
+			mainRevenue = sale.mainRevenue, franchiseRevenue = sale.franchiseRevenue,
+		})
+		ctx.broadcast(contract.Topics.SaleFx, {
+			saleId = saleId, plotId = plot.plotId, assignmentId = plot.assignmentId,
+			customerTierId = sale.customerTierId, quantity = sale.quantity,
+		})
+	end
+end
+
+accepting = true
+Players.PlayerAdded:Connect(openPlayer)
+Players.PlayerRemoving:Connect(closePlayer)
+for _, player in ipairs(Players:GetPlayers()) do
+	task.spawn(openPlayer, player)
+end
+
+task.spawn(function()
+	local previous = os.clock()
+	while not shuttingDown do
+		task.wait(0.5)
+		local now = os.clock()
+		local elapsed = math.min(2, now - previous)
+		previous = now
+		for userId, player in pairs(active) do
+			local ok, message = pcall(operate, userId, player, elapsed, now)
+			if not ok then
+				log("Shop update failed: " .. tostring(message))
+			end
+			if dirty[userId] and dirty[userId] <= now and profiles.isReady(userId) then
+				dirty[userId] = nil
+				local sent, issue = pcall(sendSnapshot, player)
+				if not sent then
+					log("Snapshot failed: " .. tostring(issue))
+				end
+			end
+		end
+	end
+end)
+
+task.spawn(function()
+	while not shuttingDown do
+		task.wait(30)
+		for userId, player in pairs(active) do
+			local profile = profiles.read(userId)
+			if profile then
+				rankings.update(profile, ctx.growth.getWorkerScore(profile), player.Name)
+			end
+			task.spawn(function()
+				profiles.save(userId, false)
+				rankings.flush(userId)
+			end)
+		end
+	end
+end)
+
+task.spawn(function()
+	while not shuttingDown do
+		task.wait(10)
+		transfers.recover()
+	end
+end)
+
+game:BindToClose(function()
+	shuttingDown, accepting = true, false
+	for _, player in pairs(table.clone(active)) do
+		task.spawn(closePlayer, player)
+	end
+	local deadline = os.clock() + 25
+	while (next(closing) or next(loading)) and os.clock() < deadline do
+		task.wait(0.1)
+	end
+end)
+
+print("[BungeoppangTycoon] Contract v2 started. Storage: " .. (if persistent then "DataStore" else "test memory"))

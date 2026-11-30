@@ -1,0 +1,65 @@
+{
+  "contractVersion": 2,
+  "schemaVersion": 1,
+  "stateGet": {
+    "fireServer": ["State.Get", "req-state-1", {"contractVersion": 2}],
+    "updateResult": ["Result", {"requestId": "req-state-1", "action": "State.Get", "ok": true}],
+    "updateSnapshot": ["Snapshot", {
+      "contractVersion": 2, "revision": 1, "serverNow": 1700000000,
+      "self": {
+        "wallet": {"money": 100, "diamonds": 0},
+        "progression": {"level": 1, "xp": 0, "houseLevel": 1},
+        "recipes": {"selectedId": "red_bean", "permanentById": {"red_bean": {"level": 1}}, "temporaryById": {}},
+        "inventory": {"materialsById": {"flour": 6, "red_bean_paste": 6}, "stockByRecipeId": {}},
+        "franchise": {"openedCount": 0, "protectionTickets": 0},
+        "commerce": {"entitlements": {}},
+        "growth": {
+          "securityLevel": 1, "workersByUid": {}, "equippedBySlot": {}, "discoveredWorkerIds": {},
+          "luckLevel": 0, "raidUpgrades": {}, "raidEquippedBySlot": {}, "questProgress": {}
+        },
+        "world": {
+          "balloonOwnedById": {}, "balloonEquippedBySlot": {},
+          "cosmetics": {"ownedById": {}, "appliedByTargetId": {}}
+        },
+        "operations": {"status": "idle", "activeRecipeId": "red_bean"}
+      },
+      "catalog": {
+        "economy": {
+          "materials": [{"id": "flour", "labelKey": "material.flour", "available": true, "price": {"currency": "money", "amount": 2}}],
+          "recipes": [{"id": "red_bean", "labelKey": "recipe.red_bean", "available": true, "ingredientsById": {"flour": 1, "red_bean_paste": 1}}],
+          "houseLevels": [{"id": "2", "labelKey": "house.2", "available": true, "price": {"currency": "money", "amount": 200}}]
+        },
+        "growth": {"workers": [], "recruitPools": [], "workerSlots": [], "securityLevels": [], "raidUpgrades": [], "quests": []},
+        "world": {"balloons": [], "balloonSlots": [], "cosmetics": []}
+      }
+    }],
+    "updatePublicWorld": ["PublicWorld", {"revision": 1, "plots": [{
+      "plotId": "test_1", "ownerUserId": 1, "assignmentId": "assign-1",
+      "houseLevel": 1, "balloons": [], "workers": []
+    }]}]
+  },
+  "temporaryRecipeRaid": {
+    "fireServer": ["Raid.Start", "req-raid-1", {"plotId": "test_2", "kind": "recipe", "targetId": "custard"}],
+    "updateResult": ["Result", {"requestId": "req-raid-1", "action": "Raid.Start", "ok": true, "data": {"raidId": "raid-1", "finishAt": 1700000005}}],
+    "updates": [
+      ["RaidProgress", {"raidId": "raid-1", "plotId": "test_2", "kind": "recipe", "finishAt": 1700000005, "state": "started"}],
+      ["RaidProgress", {
+        "raidId": "raid-1", "plotId": "test_2", "kind": "recipe", "finishAt": 1700000005,
+        "state": "completed", "outcome": "succeeded",
+        "reward": {"kind": "recipe", "targetId": "custard", "quantity": 1, "expiresAt": 1700001805}
+      }]
+    ]
+  },
+  "sale": ["SaleFx", {"saleId": "sale-1", "plotId": "test_1", "assignmentId": "assign-1", "customerTierId": "normal", "quantity": 1}],
+  "staleFranchiseQuote": {
+    "fireServer": ["Franchise.Attempt", "req-franchise-1", {"quoteId": "expired-quote", "useProtection": false}],
+    "updateResult": ["Result", {"requestId": "req-franchise-1", "action": "Franchise.Attempt", "ok": false, "errorCode": "CONFLICT"}]
+  },
+  "transferRecovery": {
+    "args": ["raid-2", 2, 1, "flour", 2, 4],
+    "before": {"from": 6, "to": 6},
+    "pendingAfterDebit": {"from": 4, "to": 6},
+    "applied": ["applied", {"materialId": "flour", "quantity": 2}],
+    "afterRecovery": {"from": 4, "to": 8}
+  }
+}
